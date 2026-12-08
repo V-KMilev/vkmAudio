@@ -73,6 +73,8 @@ class Clip {
         }
 
     private:
+        friend class Device;
+
         /// What make() made, as one object, so that a clip has every part or none.
         struct Sound {
             uint32_t             sampleRate = 0;

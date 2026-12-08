@@ -70,3 +70,9 @@ target_compile_options(${PROJECT_NAME} PRIVATE -ffp-contract=off)
 target_compile_definitions(${PROJECT_NAME} PRIVATE
     VKM_LOG_SUFFIX="VKM-AUDIO"
 )
+
+option(VKM_AUDIO_BUILD_TESTS "Build the vkm_audio test suite" OFF)
+if(VKM_AUDIO_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

@@ -407,6 +407,22 @@ TEST("the share of rays stopped is 1 behind a wall, part through a doorway and 0
     }
 }
 
+TEST("occlusion keeps from all the gain to OCCLUDED_GAIN, and its cutoff falls on a log scale") {
+    CHECK(Acoustics::occludedGain(0.0f) == 1.0f);
+    CHECK_NEAR(Acoustics::occludedGain(1.0f), Acoustics::OCCLUDED_GAIN, 1e-6f);
+    CHECK_NEAR(Acoustics::occludedGain(0.5f), 0.5f * (1.0f + Acoustics::OCCLUDED_GAIN), 1e-6f);
+
+    CHECK_NEAR(Acoustics::occludedCutoff(0.0f), Acoustics::OPEN_CUTOFF, 1e-2f);
+    CHECK_NEAR(Acoustics::occludedCutoff(1.0f), Acoustics::OCCLUDED_CUTOFF, 1e-2f);
+    const float middle = std::sqrt(Acoustics::OPEN_CUTOFF * Acoustics::OCCLUDED_CUTOFF);
+    CHECK_NEAR(Acoustics::occludedCutoff(0.5f), middle, 0.5f);
+    CHECK_NEAR(
+        Acoustics::occludedCutoff(0.25f) / Acoustics::occludedCutoff(0.5f),
+        Acoustics::occludedCutoff(0.75f) / Acoustics::occludedCutoff(1.0f),
+        1e-4f
+    );
+}
+
 TEST("a voice's occlusion eases by the frame the ear last ran, framerate-free, and lands on what was measured once close") {
     using Acoustics::Ear;
     const auto inOpen = [] { return nothing; };

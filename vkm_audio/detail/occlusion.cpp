@@ -17,6 +17,14 @@ void orthoBasis(const glm::vec3& dir, glm::vec3& outT, glm::vec3& outB) {
 
 } // namespace
 
+float occludedGain(float occlusion) {
+    return 1.0f + (OCCLUDED_GAIN - 1.0f) * occlusion;
+}
+
+float occludedCutoff(float occlusion) {
+    return OPEN_CUTOFF * std::pow(OCCLUDED_CUTOFF / OPEN_CUTOFF, occlusion);
+}
+
 std::array<glm::vec3, OCCLUSION_RAYS> occlusionTargets(glm::vec3 ear, glm::vec3 source, float radius) {
     std::array<glm::vec3, OCCLUSION_RAYS> targets;
     targets.fill(source);

@@ -95,7 +95,7 @@ git submodule add https://github.com/V-KMilev/vkmAudio.git modules/vkmAudio
 git submodule update --init --recursive modules/vkmAudio
 ```
 
-Then `add_subdirectory` it, after the two targets it needs and does not bring: `glm`, whose types are in its API, and `vkm_log`, which it logs through. The build stops and says so when one of them is missing. Link `vkm_audio`, a static library that can also be linked into a shared library of your own. Include headers by the library's folder, and find everything in `Vkm::Audio`:
+Then `add_subdirectory` it, after the two targets it needs and does not bring: `glm`, whose types are in its API, and `vkm_log` of [vkmLog](https://github.com/V-KMilev/vkmLog), which it logs through. The build stops and says so when one of them is missing. Link `vkm_audio`, a static library that can also be linked into a shared library of your own. Include headers by the library's folder, and find everything in `Vkm::Audio`:
 
 ```cpp
 #include "vkm_audio/device.h"

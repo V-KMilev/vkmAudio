@@ -142,7 +142,7 @@ class Device {
          *
          * When as many voices play or are paused as setVoiceLimit() allows, a playing voice with a lower priority must give way, or one with the same priority that is heard quieter, its bus's gain included. Of those, the one with the lowest priority does, then the quietest, then the oldest. A paused voice never gives way.
          *
-         * A voice that plays once ends when it gives way. A looping one waits, silent, and plays on from where it was once it no longer ranks below a playing voice (update).
+         * A voice that plays once ends when it gives way. A looping one waits, silent, and plays on from where it was once a place is free or it ranks above a playing voice (update).
          *
          * @param clip The clip to play. An empty one gives no voice.
          * @param params The voice's parameters as it starts.
@@ -241,7 +241,7 @@ class Device {
          *
          * It frees every voice that has ended, so a caller of play() may ignore the id. While the mix is not heard (isPlaying), a stopped voice is freed at once.
          *
-         * It gives each waiting voice that no longer ranks below a playing one its place back, the strongest first. The voice that it outranks gives way in turn.
+         * It gives the waiting voices their places back, the strongest first: a free one, or that of the weakest playing voice when the waiting one ranks above it, which then gives way in turn.
          *
          * It also opens a device, and notices when one starts to play or is lost. After a loss, and when it says that no device plays, it lets go of every playing voice that does not loop and that no mix has reached (docs/how-it-works.md, "No device is a normal state").
          */

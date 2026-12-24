@@ -60,6 +60,8 @@ A `Device` is the mixer. `open` plays it through the default audio device, and `
 
 **Having no device is normal.** The mixer stays open without one, and `update` tries the default device again from time to time. A looping voice waits until a device plays. A voice that plays once is refused after a device was lost, or once the library knows that there is none. `isPlaying` says whether anything can be heard.
 
+**On Windows, the sound stays on the device it opened** for as long as that one works. Another default device, such as a headset plugged in beside speakers, takes over when the old one stops, or when the program starts next.
+
 **No call waits for the audio server, except `close`,** which gives up after `CLOSE_LIMIT`.
 
 More: [the device](docs/how-it-works.md#the-device).

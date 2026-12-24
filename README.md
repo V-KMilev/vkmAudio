@@ -83,7 +83,7 @@ More: [the acoustics](docs/how-it-works.md#the-acoustics).
 
 ## Rules that hold everywhere
 
-- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead, and logs the same reason at Error.
+- **A call that a header rules out is the caller's error.** It is asserted, with the reason. Where asserts are off, the call is refused instead, and logs the same reason at Error. Nothing notices a call off the main thread.
 - **A float that is not finite never breaks the mix.** Each header says what it counts as.
 
 ## Adding it to a project

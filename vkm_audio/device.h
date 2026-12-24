@@ -68,7 +68,7 @@ struct VoiceParams {
     bool      reverb      = false;  ///< Whether the voice also sounds in the room's reverb (Device::setRoomReverb).
 };
 
-/// Where the one ear is and which way it faces, in the world.
+/// Where the one ear is and which way it faces, in the world. While one of its values is not finite, a spatial voice is silent or has no side.
 struct Listener {
     glm::vec3 position = {0.0f, 0.0f, 0.0f};   ///< In meters.
     glm::vec3 forward  = {0.0f, 0.0f, -1.0f};

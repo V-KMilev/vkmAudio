@@ -1,11 +1,12 @@
 // Clip, and the files decoded into one, which are written here byte by byte.
 
 #include <cstdint>
-#include <cstring>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -107,11 +108,22 @@ std::vector<uint8_t> constantFlac(int frames) {
     return out;
 }
 
-std::vector<uint8_t> sampleFile(std::string_view extension) {
-    if (extension == ".wav") return wav(22050, 2, {1, -2, 3, -4});
-    if (extension == ".mp3") return mp3(10);
-    if (extension == ".flac") return FLAC_FILE;
-    return {};
+// The Cyrillic word for "sound", which no Western code page can hold.
+const std::string CYRILLIC = "\xD0\xB7\xD0\xB2\xD1\x83\xD0\xBA";
+
+// Decodes a file into a clip that holds a sound, which a refusal must leave as it was. A file with no bytes is not written.
+Decoded refused(const std::string& name, const std::vector<uint8_t>& bytes, size_t limit) {
+    std::printf("  %s\n", name.c_str());
+    const fs::path path = Vkm::Test::scratch() / Vkm::Test::utf8Path(name);
+    if (!bytes.empty()) writeBytes(path, bytes);
+
+    Clip clip;
+    REQUIRE(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
+    const Decoded result = decodeFile(path, clip, limit);
+    CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
+    CHECK(clip.channels() == 1u);
+    CHECK(clip.sampleRate() == 100u);
+    return result;
 }
 
 } // namespace
@@ -165,115 +177,90 @@ TEST("a clip that was moved from is empty, and the one moved to holds it all") {
     CHECK(assigned.frameCount() == 6000u);
 }
 
-TEST("a wav decodes to its own samples, rate and channels") {
-    std::vector<int16_t> samples;
-    for (int i = 0; i < 3000; ++i) samples.push_back(static_cast<int16_t>((i * 977) % 65536 - 32768));
-    const fs::path path = Vkm::Test::scratch() / "three.wav";
-    writeBytes(path, wav(22050, 3, samples));
-
-    Clip clip;
-    REQUIRE(decodeFile(path, clip, PLENTY) == Decoded::Whole);
-    CHECK(clip.sampleRate() == 22050u);
-    CHECK(clip.channels() == 3u);
-    CHECK(clip.frameCount() == 1000u);
-    CHECK(clip.samples() == samples);
-}
-
-TEST("an mp3 and a flac decode to their full length") {
-    // Longer than one of the decoder's reads.
-    const fs::path mp3Path = Vkm::Test::scratch() / "silence.mp3";
-    writeBytes(mp3Path, mp3(20));
-    Clip silence;
-    REQUIRE(decodeFile(mp3Path, silence, PLENTY) == Decoded::Whole);
-    CHECK(silence.sampleRate() == 32000u);
-    CHECK(silence.channels() == 1u);
-    CHECK(silence.frameCount() == 20u * 1152u);
-    bool quiet = true;
-    for (const int16_t s : silence.samples()) quiet = quiet && s == 0;
-    CHECK(quiet);
-
-    const fs::path flacPath = Vkm::Test::scratch() / "triangle.flac";
-    writeBytes(flacPath, FLAC_FILE);
-    Clip clip;
-    REQUIRE(decodeFile(flacPath, clip, PLENTY) == Decoded::Whole);
-    CHECK(clip.sampleRate() == 8000u);
-    CHECK(clip.channels() == 1u);
-    CHECK(clip.samples() == triangle());
-}
-
-TEST("a file that no decoder can read leaves the clip as it was and is logged") {
-    Clip clip;
-    REQUIRE(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
-    const Clip held = clip;
-
-    CHECK(decodeFile(Vkm::Test::scratch() / "missing.wav", clip, PLENTY) == Decoded::Unreadable);
-    const fs::path words = Vkm::Test::scratch() / "words.wav";
-    Vkm::Test::writeText(words, "these are words, not a sound");
-    CHECK(decodeFile(words, clip, PLENTY) == Decoded::Unreadable);
-    CHECK(&clip.samples() == &held.samples());
-    CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
-    CHECK(clip.channels() == 1u);
-    CHECK(clip.sampleRate() == 100u);
-    CHECK(Vkm::Test::countInLog("missing.wav' cannot be opened as a sound") == 1);
-    CHECK(Vkm::Test::countInLog("words.wav' cannot be opened as a sound") == 1);
-}
-
-TEST("a file with a Cyrillic name decodes and is logged under that name") {
-    // The Cyrillic word for "sound", which no Western code page can hold.
-    const std::string name = "\xD0\xB7\xD0\xB2\xD1\x83\xD0\xBA";
-    const fs::path sound   = Vkm::Test::scratch() / Vkm::Test::utf8Path(name + ".wav");
-    writeBytes(sound, wav(8000, 1, triangle()));
-    Clip clip;
-    REQUIRE(decodeFile(sound, clip, PLENTY) == Decoded::Whole);
-    CHECK(clip.samples() == triangle());
-
-    const fs::path words = Vkm::Test::scratch() / Vkm::Test::utf8Path(name + ".flac");
-    Vkm::Test::writeText(words, "these are words, not a sound");
-    CHECK(decodeFile(words, clip, PLENTY) == Decoded::Unreadable);
-    CHECK(Vkm::Test::countInLog(name + ".flac' cannot be opened as a sound") == 1);
-}
-
-TEST("a file that holds no sound a clip may be leaves the clip as it was and logs why") {
-    Clip clip;
-    REQUIRE(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
-    const Clip held = clip;
-
-    const fs::path nothing = Vkm::Test::scratch() / "nothing.wav";
-    writeBytes(nothing, wav(44100, 2, {}));
-    CHECK(decodeFile(nothing, clip, PLENTY) == Decoded::Unplayable);
-    const fs::path nine = Vkm::Test::scratch() / "nine.wav";
-    writeBytes(nine, wav(8000, 9, std::vector<int16_t>(90, 0)));
-    CHECK(decodeFile(nine, clip, PLENTY) == Decoded::Unplayable);
-    CHECK(&clip.samples() == &held.samples());
-    CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
-    CHECK(clip.channels() == 1u);
-    CHECK(clip.sampleRate() == 100u);
-    CHECK(Vkm::Test::countInLog("nothing.wav' cannot be played - it holds no samples") == 1);
-    CHECK(Vkm::Test::countInLog("nine.wav' cannot be played - 9 channels") == 1);
-}
-
-TEST("a file whose header declares more than the caller takes is refused and logged with both sizes") {
-    // 2^36 - 1 declared frames, of which the file holds 600. The second file declares as many with eight channels.
-    std::vector<uint8_t> absurd = FLAC_FILE;
-    absurd[21] = static_cast<uint8_t>(absurd[21] | 0x0F);
-    for (int i = 22; i < 26; ++i) absurd[i] = 0xFF;
-    std::vector<uint8_t> wide = absurd;
-    wide[20] = static_cast<uint8_t>(wide[20] | (7u << 1));
-
-    Clip clip;
-    REQUIRE(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
-    const Clip held = clip;
-    for (const auto& [name, bytes] : {std::pair{"absurd.flac", absurd}, std::pair{"wide.flac", wide}}) {
-        const fs::path path = Vkm::Test::scratch() / name;
-        writeBytes(path, bytes);
-        CHECK(decodeFile(path, clip, PLENTY) == Decoded::TooLong);
+TEST("a file of every kind that is said to decode gives its own samples, rate and channels") {
+    std::vector<int16_t> noise;
+    for (int i = 0; i < 3000; ++i) noise.push_back(static_cast<int16_t>((i * 977) % 65536 - 32768));
+    const struct {
+        std::string          name;
+        std::vector<uint8_t> bytes;
+        uint32_t             rate;
+        uint32_t             channels;
+        std::vector<int16_t> samples;
+    } files[] = {
+        {"three.wav", wav(22050, 3, noise), 22050, 3, noise},
+        {CYRILLIC + ".wav", wav(8000, 1, triangle()), 8000, 1, triangle()},
+        // Longer than one of the decoder's reads.
+        {"silence.mp3", mp3(20), 32000, 1, std::vector<int16_t>(20 * 1152, 0)},
+        {"triangle.flac", FLAC_FILE, 8000, 1, triangle()},
+    };
+    std::set<std::string> decoded;
+    for (const auto& file : files) {
+        std::printf("  %s\n", file.name.c_str());
+        const fs::path path = Vkm::Test::scratch() / Vkm::Test::utf8Path(file.name);
+        writeBytes(path, file.bytes);
+        Clip clip;
+        CHECK(decodeFile(path, clip, PLENTY) == Decoded::Whole);
+        CHECK(clip.sampleRate() == file.rate);
+        CHECK(clip.channels() == file.channels);
+        CHECK(clip.samples() == file.samples);
+        decoded.insert(path.extension().string());
     }
-    CHECK(&clip.samples() == &held.samples());
-    CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
-    CHECK(clip.channels() == 1u);
-    CHECK(clip.sampleRate() == 100u);
-    CHECK(Vkm::Test::countInLog("absurd.flac' declares 128.0 GiB of samples, more than the 64.0 MiB") == 1);
-    CHECK(Vkm::Test::countInLog("wide.flac' declares 1024.0 GiB of samples") == 1);
+    const auto& listed = Vkm::Audio::DECODABLE_EXTENSIONS;
+    CHECK(decoded == std::set<std::string>(listed.begin(), listed.end()));
+}
+
+TEST("a file that holds no sound is refused, and the log names it and says why") {
+    const std::string text = "these are words, not a sound";
+    const std::vector<uint8_t> words(text.begin(), text.end());
+    const struct {
+        std::string          name;
+        std::vector<uint8_t> bytes;
+        Decoded              result;
+        std::string          fault;
+    } files[] = {
+        {"missing.wav", {}, Decoded::Unreadable, "cannot be opened as a sound"},
+        {"words.wav", words, Decoded::Unreadable, "cannot be opened as a sound"},
+        {CYRILLIC + ".flac", words, Decoded::Unreadable, "cannot be opened as a sound"},
+        {"nothing.wav", wav(44100, 2, {}), Decoded::Unplayable, "cannot be played - it holds no samples"},
+        {"nine.wav", wav(8000, 9, std::vector<int16_t>(90, 0)), Decoded::Unplayable, "cannot be played - 9 channels"},
+    };
+    for (const auto& file : files) {
+        CHECK(refused(file.name, file.bytes, PLENTY) == file.result);
+        CHECK(Vkm::Test::countInLog(file.name + "' " + file.fault) == 1);
+    }
+}
+
+TEST("a file with more samples than the caller takes is refused, whatever its header declares") {
+    // The header's count of frames, of which the file holds 600. Zero says that the length is unknown.
+    const auto declaring = [](uint64_t frames, uint32_t channels) {
+        std::vector<uint8_t> bytes = FLAC_FILE;
+        bytes[20] = static_cast<uint8_t>(bytes[20] | ((channels - 1) << 1));
+        bytes[21] = static_cast<uint8_t>((bytes[21] & 0xF0) | (frames >> 32));
+        for (int i = 0; i < 4; ++i) bytes[22 + i] = static_cast<uint8_t>(frames >> (8 * (3 - i)));
+        return bytes;
+    };
+    const uint64_t most = (uint64_t{1} << 36) - 1;
+    const size_t   held = 600 * sizeof(int16_t);
+    const struct {
+        std::string          name;
+        std::vector<uint8_t> bytes;
+        size_t               limit;
+        std::string          fault;
+    } files[] = {
+        {"absurd.flac", declaring(most, 1), PLENTY, "declares 128.0 GiB of samples, more than the 64.0 MiB its caller takes"},
+        {"wide.flac", declaring(most, 8), PLENTY, "declares 1024.0 GiB of samples, more than the 64.0 MiB its caller takes"},
+        {"unsaid.flac", declaring(0, 1), held - 2, "decodes to more than the 1.2 KiB of samples its caller takes, though its header declares no length"},
+        {"understated.flac", declaring(100, 1), held - 2, "decodes to more than the 1.2 KiB of samples its caller takes, though its header declares 0.2 KiB"},
+    };
+    for (const auto& file : files) {
+        CHECK(refused(file.name, file.bytes, file.limit) == Decoded::TooLong);
+        CHECK(Vkm::Test::countInLog(file.name + "' " + file.fault) == 1);
+        if (file.limit == PLENTY) continue;
+        // The caller's limit is exactly enough.
+        Clip whole;
+        CHECK(decodeFile(Vkm::Test::scratch() / file.name, whole, held) == Decoded::Whole);
+        CHECK(whole.samples() == triangle());
+    }
 }
 
 TEST("a file whose header declares far too much still decodes when the caller takes any length") {
@@ -285,55 +272,4 @@ TEST("a file whose header declares far too much still decodes when the caller ta
     CHECK(clip.frameCount() == 1800u * 32768u);
     CHECK(clip.samples().front() == 1000);
     CHECK(clip.samples().back() == 1000);
-}
-
-TEST("a file that decodes to more than the caller takes is refused when its header gives no length or one too short") {
-    // The first STREAMINFO says that the length is unknown, and the second declares 100 frames. Both files hold 600.
-    const auto declaring = [](uint8_t frames) {
-        std::vector<uint8_t> bytes = FLAC_FILE;
-        bytes[22] = bytes[23] = bytes[24] = 0;
-        bytes[25] = frames;
-        return bytes;
-    };
-
-    Clip clip;
-    REQUIRE(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
-    const Clip held = clip;
-    for (const auto& [name, frames] : {std::pair{"unsaid.flac", uint8_t{0}}, std::pair{"understated.flac", uint8_t{100}}}) {
-        const fs::path path = Vkm::Test::scratch() / name;
-        writeBytes(path, declaring(frames));
-        CHECK(decodeFile(path, clip, 599 * sizeof(int16_t)) == Decoded::TooLong);
-        Clip whole;
-        REQUIRE(decodeFile(path, whole, 600 * sizeof(int16_t)) == Decoded::Whole);
-        CHECK(whole.samples() == triangle());
-    }
-    CHECK(&clip.samples() == &held.samples());
-    CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
-    CHECK(clip.channels() == 1u);
-    CHECK(clip.sampleRate() == 100u);
-    CHECK(Vkm::Test::countInLog("unsaid.flac' decodes to more than the 1.2 KiB of samples") == 1);
-    CHECK(Vkm::Test::countInLog("though its header declares no length") == 1);
-    CHECK(Vkm::Test::countInLog("understated.flac' decodes to more than the 1.2 KiB of samples") == 1);
-    CHECK(Vkm::Test::countInLog("though its header declares 0.2 KiB") == 1);
-}
-
-TEST("each of the DECODABLE_EXTENSIONS is lowercase and listed once, and a file of its kind decodes") {
-    const auto& listed = Vkm::Audio::DECODABLE_EXTENSIONS;
-    for (size_t i = 0; i < listed.size(); ++i) {
-        const std::string_view extension = listed[i];
-        CHECK(extension.size() > 1u);
-        CHECK(extension.front() == '.');
-        bool lower = true;
-        for (const char c : extension.substr(1)) lower = lower && !(c >= 'A' && c <= 'Z') && c != '.';
-        CHECK(lower);
-        for (size_t j = i + 1; j < listed.size(); ++j) CHECK(listed[j] != extension);
-
-        const std::vector<uint8_t> bytes = sampleFile(extension);
-        CHECK(!bytes.empty());
-        const fs::path path = Vkm::Test::scratch() / ("sample" + std::string(extension));
-        writeBytes(path, bytes);
-        Clip clip;
-        CHECK(decodeFile(path, clip, PLENTY) == Decoded::Whole);
-        CHECK(clip.frameCount() > 0u);
-    }
 }

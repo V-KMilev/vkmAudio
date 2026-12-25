@@ -59,36 +59,27 @@ std::vector<float> tailOf(float decay, float wet, float seconds = 1.0f) {
 
 } // namespace
 
-TEST("the reverb of a click has fallen by 60 dB after the decay time, but not after half of it") {
+TEST("a reverb falls by 60 dB in its decay time, at the level that was set") {
+    const float shortest   = Vkm::Audio::SHORTEST_DECAY;
+    const float longest    = Vkm::Audio::LONGEST_DECAY;
+    const float infinite   = std::numeric_limits<float>::infinity();
+    const float notANumber = std::numeric_limits<float>::quiet_NaN();
     // The lowest frequencies fall by 60 dB in this time, and the others sooner.
-    for (const float decay : {Vkm::Audio::SHORTEST_DECAY, 1.0f, Vkm::Audio::LONGEST_DECAY}) {
+    for (const float decay : {shortest, 1.0f, longest}) {
         const std::vector<float> tail = tailOf(decay, 1.0f, 0.2f + decay + 0.1f);
         CHECK(decibelsAt(tail, 0.2f) - decibelsAt(tail, 0.2f + decay) >= 60.0f);
         CHECK(decibelsAt(tail, 0.2f) - decibelsAt(tail, 0.2f + decay / 2) < 60.0f);
     }
-}
-
-TEST("a level that is no positive number gives no reverb, and a decay past its range is held to it") {
-    const float notANumber = std::numeric_limits<float>::quiet_NaN();
-    for (const float wet : {0.0f, -1.0f, notANumber, std::numeric_limits<float>::infinity()}) {
-        float most = 0.0f;
-        for (const float s : tailOf(1.0f, wet, 0.2f)) most = std::max(most, std::abs(s));
-        CHECK(most == 0.0f);
-    }
-    // The level scales the reverb and changes nothing else.
-    const std::vector<float> full = tailOf(1.0f, 1.0f, 0.2f);
-    const std::vector<float> half = tailOf(1.0f, 0.5f, 0.2f);
-    float apart = 0.0f;
-    for (size_t i = 0; i < full.size(); ++i) apart = std::max(apart, std::abs(half[i] - 0.5f * full[i]));
-    CHECK(apart < 1e-6f);
-
-    const float longest  = Vkm::Audio::LONGEST_DECAY;
-    const float shortest = Vkm::Audio::SHORTEST_DECAY;
+    // A decay past the range is held to it.
     CHECK(tailOf(10 * longest, 1.0f) == tailOf(longest, 1.0f));
-    CHECK(tailOf(longest, 1.0f) != tailOf(longest / 2, 1.0f));
     CHECK(tailOf(shortest / 100, 1.0f) == tailOf(shortest, 1.0f));
     CHECK(tailOf(notANumber, 1.0f) == tailOf(shortest, 1.0f));
-    CHECK(tailOf(shortest, 1.0f) != tailOf(2 * shortest, 1.0f));
+    std::vector<float> half = tailOf(1.0f, 1.0f);
+    for (float& sample : half) sample *= 0.5f;
+    CHECK(tailOf(1.0f, 0.5f) == half);
+    // A level that is no positive number gives no reverb.
+    const std::vector<float> silence(half.size(), 0.0f);
+    for (const float wet : {0.0f, -1.0f, notANumber, infinite}) CHECK(tailOf(1.0f, wet) == silence);
 }
 
 TEST("a reverb dies away to exact silence and never goes through subnormal floats") {

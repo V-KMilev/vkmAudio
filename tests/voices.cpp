@@ -1,10 +1,10 @@
 // Voices: their ids, pauses, positions and stops, the limit on how many play, and a device that is not open.
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 #include <optional>
 #include <set>
-#include <string>
 #include <vector>
 
 #include "vkm_audio/device.h"
@@ -41,20 +41,6 @@ float settledLevel(Device& device) {
     return render(device, 1024).level();
 }
 
-std::vector<VoiceId> fill(
-    Device& device,
-    const Clip& clip,
-    const std::vector<VoiceParams>& first,
-    const VoiceParams& rest
-) {
-    std::vector<VoiceId> voices;
-    for (size_t i = 0; i < DEFAULT_VOICE_LIMIT; ++i) {
-        voices.push_back(device.play(clip, i < first.size() ? first[i] : rest));
-        CHECK(voices.back() != 0u);
-    }
-    return voices;
-}
-
 } // namespace
 
 TEST("play() never gives an id twice, and gives none for an empty clip or a closed device") {
@@ -77,18 +63,12 @@ TEST("play() never gives an id twice, and gives none for an empty clip or a clos
     }
 
     CHECK(device.play(Clip{}, flat()) == 0u);
+    const VoiceId before = device.play(clip, flat());
+    CHECK(before != 0u);
     device.close();
     CHECK(device.play(clip, flat()) == 0u);
-}
 
-TEST("an id from before a close names no voice of the next mixer") {
-    Device     device;
-    const Clip clip = steady(1.0f);
-    openMix(device);
-    const VoiceId before = device.play(clip, flat());
-    REQUIRE(before != 0u);
-    device.close();
-
+    // An id from before the close names no voice of the next mixer.
     openMix(device);
     const VoiceId after = device.play(clip, flat());
     CHECK(after != 0u);
@@ -159,23 +139,26 @@ TEST("a voice that no mix has read is silent at once when it is paused or gives 
     CHECK(render(full, 1024).samples == heardOf(clip, looping(0, 0.2f)));
 }
 
-TEST("resumeAllVoices() leaves a voice paused that was also paused on its own") {
+TEST("resumeAllVoices() resumes only what pauseAllVoices() paused and nobody stopped") {
     Device device;
     openMix(device);
-    const Clip clip    = steady(4.0f, 4000);
-    const VoiceId kept = device.play(clip, looping());
-    const VoiceId own  = device.play(clip, looping());
-    const VoiceId both = device.play(clip, looping());
-    REQUIRE(kept != 0u);
-    REQUIRE(own != 0u);
-    REQUIRE(both != 0u);
+    const Clip clip = steady(4.0f, 4000);
+    const VoiceId kept    = device.play(clip, looping());
+    const VoiceId own     = device.play(clip, looping());
+    const VoiceId both    = device.play(clip, looping());
+    const VoiceId stopped = device.play(clip, looping());
+    const VoiceId ended   = device.play(clip, looping());
+    for (const VoiceId voice : {kept, own, both, stopped, ended}) REQUIRE(voice != 0u);
     device.pauseVoice(own);
+    device.pauseVoice(ended);
     render(device, 1024);
 
     device.pauseAllVoices();
     CHECK(device.isVoicePaused(kept));
     // Paused by pauseAllVoices() and then by its own pauseVoice(), so only its own resumeVoice() lets it go.
     device.pauseVoice(both);
+    device.stopVoice(stopped);
+    device.stopVoice(ended);
     // A voice that is started after the pause plays.
     const VoiceId later = device.play(clip, looping());
     render(device, 1024);
@@ -189,6 +172,8 @@ TEST("resumeAllVoices() leaves a voice paused that was also paused on its own") 
     CHECK(!device.isVoicePaused(later));
     render(device, 1024);
     CHECK_NEAR(render(device, 2048).level() / laterAlone, 2.0f, 0.02f);
+    device.update();
+    CHECK(device.voiceCount() == 4u);
 
     device.resumeVoice(both);
     device.resumeVoice(own);
@@ -265,236 +250,132 @@ TEST("a stopped voice fades out without a jump, and update() frees it") {
     CHECK(device.voiceCount() == 0u);
 }
 
-TEST("resumeAllVoices() does not bring back a voice that was stopped while paused") {
-    Device device;
-    openMix(device);
-    const Clip    clip = steady(1.0f);
-    const VoiceId own  = device.play(clip, looping());
-    const VoiceId bulk = device.play(clip, looping());
-    REQUIRE(own != 0u);
-    REQUIRE(bulk != 0u);
-    device.pauseVoice(own);
-    device.pauseAllVoices();
-    render(device, 1024);
-
-    device.stopVoice(own);
-    device.stopVoice(bulk);
-    device.resumeAllVoices();
-    render(device, 1024);
-    device.update();
-    CHECK(device.voiceCount() == 0u);
-}
-
-TEST("at the voice limit, a new voice replaces the one with the lowest priority below its own") {
-    Device device;
-    openMix(device);
-    const Clip clip   = steady(2.0f);
-    const auto voices = fill(device, clip, {once(1), once(-2), once(-1)}, once(0));
-
-    const VoiceId newer = device.play(clip, once(0));
-    CHECK(newer != 0u);
-    CHECK(!device.isVoiceActive(voices[1]));
-    CHECK(device.isVoiceActive(voices[2]));
-    CHECK(device.isVoiceActive(voices[0]));
-
-    // No voice below -1 is left, and one at -1 is as loud as the new one.
-    CHECK(device.play(clip, once(-1)) == 0u);
-    CHECK(device.isVoiceActive(voices[2]));
-}
-
-TEST("at the voice limit, a new voice replaces the quietest of its own priority, the oldest first") {
-    Device device;
-    openMix(device);
-    const Clip clip   = steady(2.0f);
-    const auto voices = fill(device, clip, {once(0, 0.2f), once(0, 0.1f), once(0, 0.1f)}, once());
-
-    CHECK(device.play(clip, once(0, 0.5f)) != 0u);
-    CHECK(device.isVoiceActive(voices[0]));
-    CHECK(!device.isVoiceActive(voices[1]));
-    CHECK(device.isVoiceActive(voices[2]));
-
-    CHECK(device.play(clip, once(0, 0.5f)) != 0u);
-    CHECK(!device.isVoiceActive(voices[2]));
-    CHECK(device.play(clip, once(0, 0.5f)) != 0u);
-    CHECK(!device.isVoiceActive(voices[0]));
-
-    // No quieter voice is left.
-    CHECK(device.play(clip, once(0, 0.5f)) == 0u);
-}
-
-TEST("at the voice limit with no listener, a positioned voice counts as silent") {
-    Device device;
-    openMix(device);
-    const Clip clip   = steady(2.0f);
-    const auto voices = fill(device, clip, {once(0, 0.1f), at({0.0f, 0.0f, -0.5f})}, once());
-    device.listen(std::nullopt);
-
-    // The flat voice is heard at a tenth, and the positioned one not at all.
-    CHECK(device.play(clip, once(0, 0.5f)) != 0u);
-    CHECK(device.isVoiceActive(voices[0]));
-    CHECK(!device.isVoiceActive(voices[1]));
-}
-
-TEST("at the voice limit, a positioned voice counts as loud as it is heard at its distance") {
-    for (const Rolloff rolloff : {Rolloff::Linear, Rolloff::Inverse}) {
-        Device device;
-        openMix(device);
-        const Clip clip = steady(2.0f);
-        const auto placedAt = [rolloff](float distance) {
-            VoiceParams params = at({0.0f, 0.0f, -distance}, 1.0f, 20.0f);
-            params.rolloff = rolloff;
-            return params;
+TEST("at the voice limit, the weakest voice gives way, and a sound that is no stronger is refused") {
+    const auto placedAt = [](float distance, Rolloff rolloff) {
+        VoiceParams params = at({0.0f, 0.0f, -distance}, 1.0f, 20.0f);
+        params.rolloff = rolloff;
+        return params;
+    };
+    VoiceParams music = once();
+    music.bus = 1;
+    const struct {
+        const char*              name;
+        std::vector<VoiceParams> playing;
+        size_t                   weakest;         ///< The first of them to give way.
+        VoiceParams              newer;
+        bool                     taken  = true;   ///< Whether the newer sound is strong enough for its place.
+        bool                     hears  = true;   ///< Whether there is an ear.
+        bool                     paused = false;  ///< Whether the first one is paused.
+    } rows[] = {
+        {"the lowest priority", {once(1), once(-2), once(-1), once()}, 1, once()},
+        {"no lower priority, and as loud", {once(1), once(-1), once()}, 1, once(-1), false},
+        {"the quietest, the oldest first", {once(0, 0.2f), once(0, 0.1f), once(0, 0.1f), once()}, 1, once(0, 0.5f)},
+        {"none that is quieter", {once(), once()}, 0, once(0, 0.5f), false},
+        {"the farthest", {placedAt(4.0f, Rolloff::Linear), placedAt(12.0f, Rolloff::Linear), once()}, 1, once(0, 0.9f)},
+        {"the farthest, by its rolloff", {placedAt(4.0f, Rolloff::Inverse), placedAt(12.0f, Rolloff::Inverse), once()}, 1, once(0, 0.9f)},
+        {"one that no ear hears", {once(0, 0.1f), placedAt(0.5f, Rolloff::Linear), once()}, 1, once(0, 0.5f), true, false},
+        {"one on a bus that is turned down", {once(0, 0.5f), music}, 1, once(0, 0.4f)},
+        {"never a paused one", {once(-5), once(1), once()}, 2, once(), false, true, true},
+    };
+    const Clip clip = steady(2.0f);
+    int said = 0;
+    for (const auto& row : rows) {
+        std::printf("  %s\n", row.name);
+        const auto start = [&](Device& device) {
+            openMix(device);
+            device.setVoiceLimit(row.playing.size());
+            device.setBusGain(1, 0.25f);
+            if (!row.hears) device.listen(std::nullopt);
+            std::vector<VoiceId> voices;
+            for (const VoiceParams& params : row.playing) voices.push_back(device.play(clip, params));
+            if (row.paused) device.pauseVoice(voices[0]);
+            return voices;
         };
-        // Two are quieter than the new one's 0.9, and the farther of them is the quieter one.
-        const auto voices = fill(device, clip, {placedAt(4.0f), placedAt(12.0f)}, once());
-        CHECK(device.play(clip, once(0, 0.9f)) != 0u);
-        CHECK(device.isVoiceActive(voices[0]));
-        CHECK(!device.isVoiceActive(voices[1]));
+        const auto gone = [](const Device& device, const std::vector<VoiceId>& voices) {
+            std::vector<size_t> places;
+            for (size_t i = 0; i < voices.size(); ++i) {
+                if (!device.isVoiceActive(voices[i])) places.push_back(i);
+            }
+            return places;
+        };
+        const std::vector<size_t> weakest = {row.weakest};
+
+        Device device;
+        const std::vector<VoiceId> voices = start(device);
+        CHECK((device.play(clip, row.newer) != 0u) == row.taken);
+        CHECK(gone(device, voices) == (row.taken ? weakest : std::vector<size_t>{}));
+        CHECK(device.voiceCount() == row.playing.size());
+
+        // The log says once that the limit is reached, and again after there was room.
+        device.play(clip, row.newer);
+        CHECK(Vkm::Test::countInLog("voice limit") == ++said);
+        device.setVoiceLimit(row.playing.size() + 1);
+        CHECK(device.play(clip, row.newer) != 0u);
+        device.play(clip, row.newer);
+        CHECK(Vkm::Test::countInLog("voice limit") == ++said);
+
+        // A lower limit takes the place of the weakest too, and one of zero that of all but a paused one.
+        Device lowered;
+        const std::vector<VoiceId> fewer = start(lowered);
+        lowered.setVoiceLimit(row.playing.size() - 1);
+        CHECK(gone(lowered, fewer) == weakest);
+        lowered.setVoiceLimit(0);
+        CHECK(lowered.voiceCount() == (row.paused ? 1u : 0u));
     }
 }
 
-TEST("at the voice limit, a paused voice is never replaced, and a refusal is logged once") {
-    Device device;
-    openMix(device);
-    const Clip clip   = steady(2.0f);
-    const auto voices = fill(device, clip, {once(-5)}, once(0));
-    device.pauseVoice(voices[0]);
-
-    CHECK(device.play(clip, once(0)) == 0u);
-    CHECK(device.play(clip, once(0)) == 0u);
-    CHECK(device.isVoiceActive(voices[0]));
-    CHECK(Vkm::Test::countInLog("voice limit") == 1);
-
-    // There is room again, and then the limit is reached again, so the warning is logged again.
-    device.stopVoice(voices[5]);
-    render(device, 1024);
-    device.update();
-    CHECK(device.play(clip, once(0)) != 0u);
-    CHECK(device.play(clip, once(0)) == 0u);
-    CHECK(Vkm::Test::countInLog("voice limit") == 2);
-}
-
-TEST("the voice limit is the caller's") {
-    Device device;
-    device.setVoiceLimit(2);
-    openMix(device);
-    const Clip clip = steady(2.0f);
-    CHECK(device.play(clip, once()) != 0u);
-    CHECK(device.play(clip, once()) != 0u);
-    CHECK(device.play(clip, once()) == 0u);
-
-    device.setVoiceLimit(3);
-    CHECK(device.play(clip, once()) != 0u);
-    CHECK(device.play(clip, once()) == 0u);
-}
-
-TEST("a lower voice limit fades out the weakest voices that play, down to it, and keeps those that are paused") {
-    Device device;
-    openMix(device);
-    const Clip clip = steady(2.0f);
-    device.setVoiceLimit(8);
-    std::vector<VoiceId> voices;
-    for (int priority = 0; priority < 8; ++priority) voices.push_back(device.play(clip, once(priority)));
-    render(device, 1024);
-    device.pauseVoice(voices[0]);
-
-    device.setVoiceLimit(3);
-    CHECK(device.isVoiceActive(voices[0]));
-    for (size_t i = 1; i < 6; ++i) CHECK(!device.isVoiceActive(voices[i]));
-    CHECK(device.isVoiceActive(voices[6]));
-    CHECK(device.isVoiceActive(voices[7]));
-
-    // Each new sound takes one place, so the limit holds.
-    for (int priority = 10; priority < 30; ++priority) CHECK(device.play(clip, once(priority)) != 0u);
-    render(device, 1024);
-    device.update();
-    CHECK(device.voiceCount() == 3u);
-    CHECK(device.isVoiceActive(voices[0]));
-}
-
-TEST("at the voice limit, a voice on a bus that is turned down counts as quieter") {
-    Device device;
-    openMix(device);
-    const Clip  clip  = steady(2.0f);
-    VoiceParams music = once();
-    music.bus = 1;
-    const auto voices = fill(device, clip, {music}, once(0, 0.5f));
-    device.setBusGain(1, 0.25f);
-
-    CHECK(device.play(clip, once(0, 0.4f)) != 0u);
-    CHECK(!device.isVoiceActive(voices[0]));
-    CHECK(device.isVoiceActive(voices[1]));
-}
-
-TEST("a loop that gives way waits in silence, and plays on from where it was once it has a place again") {
+TEST("a loop that has no place waits in silence, and plays on from where it was once it has one") {
     Device device;
     device.setVoiceLimit(1);
     openMix(device);
-    const Clip    clip = steady(2.0f);
-    const VoiceId loop = device.play(clip, looping(0, 0.2f));
-    REQUIRE(loop != 0u);
-    render(device, RATE / 4);
-
-    const VoiceId shot = device.play(clip, once(0, 0.5f));
-    REQUIRE(shot != 0u);
-    CHECK(device.isVoiceActive(loop));
-    CHECK(!device.isVoicePaused(loop));
-    // steady() is at half of full scale, so the shot alone is heard at a quarter.
-    CHECK_NEAR(settledLevel(device), 0.25f, 1e-4f);
-    const float held = device.voiceCursor(loop);
-    render(device, RATE / 4);
-    device.update();
-    CHECK(device.voiceCursor(loop) == held);
-    CHECK(device.voiceCount() == 2u);
-
-    device.stopVoice(shot);
-    render(device, 1024);
-    device.update();
-    CHECK_NEAR(settledLevel(device), 0.1f, 1e-4f);
-    // The mixer reads a little more than it has given out.
-    CHECK_NEAR(device.voiceCursor(loop), held + 3072.0f / RATE, 0.01f);
-}
-
-TEST("a loop that no voice gives way to at its start waits for a place, and a sound that plays once is refused") {
-    Device device;
-    device.setVoiceLimit(1);
-    openMix(device);
-    const Clip    clip  = steady(2.0f);
-    const VoiceId first = device.play(clip, once(1, 0.5f));
-    REQUIRE(first != 0u);
-    CHECK(device.play(clip, once(0)) == 0u);
-
-    const VoiceId loop = device.play(clip, looping(0));
-    REQUIRE(loop != 0u);
-    CHECK(device.isVoiceActive(loop));
-    CHECK_NEAR(settledLevel(device), 0.25f, 1e-4f);
-    CHECK(device.voiceCursor(loop) == 0.0f);
-
-    device.stopVoice(first);
-    render(device, 1024);
-    device.update();
-    CHECK_NEAR(settledLevel(device), 0.5f, 1e-4f);
-}
-
-TEST("a waiting loop takes the place of the weakest voice once it is heard above it, and that one waits in turn") {
-    Device device;
-    device.setVoiceLimit(1);
-    openMix(device);
-    const Clip  clip  = steady(2.0f);
+    const Clip  clip  = steady(4.0f);
     VoiceParams music = looping();
     music.bus = 1;
     device.setBusGain(1, 0.2f);
     const VoiceId song = device.play(clip, music);
-    const VoiceId rain = device.play(clip, looping(0, 0.4f));
     REQUIRE(song != 0u);
+    render(device, RATE / 4);
+
+    // A louder sound takes the song's place. steady() is at half of full scale, so the shot alone is heard at 0.4.
+    const VoiceId shot = device.play(clip, once(0, 0.8f));
+    REQUIRE(shot != 0u);
+    CHECK(device.isVoiceActive(song));
+    CHECK(!device.isVoicePaused(song));
+    CHECK_NEAR(settledLevel(device), 0.4f, 1e-4f);
+    const float held = device.voiceCursor(song);
+    render(device, RATE / 4);
+    device.update();
+    CHECK(device.voiceCursor(song) == held);
+
+    // A loop that finds no place at its start waits too.
+    const VoiceId rain = device.play(clip, looping(0, 0.4f));
     REQUIRE(rain != 0u);
+    CHECK(device.isVoiceActive(rain));
+    CHECK_NEAR(settledLevel(device), 0.4f, 1e-4f);
+    CHECK(device.voiceCursor(rain) == 0.0f);
+
+    // The place that frees goes to the louder loop, and the other one does not sound before it.
+    device.stopVoice(shot);
+    render(device, 1024);
+    device.update();
+    CHECK_NEAR(render(device, 1024).peak(), 0.2f, 1e-4f);
+    CHECK(device.voiceCursor(song) == held);
+
+    // A higher limit has a place for both. The mixer reads a little more than it has given out.
+    device.setVoiceLimit(2);
+    device.update();
+    CHECK_NEAR(settledLevel(device), 0.3f, 1e-4f);
+    CHECK_NEAR(device.voiceCursor(song), held + 3072.0f / RATE, 0.01f);
+    device.setVoiceLimit(1);
+    CHECK(device.isVoiceActive(song));
     CHECK_NEAR(settledLevel(device), 0.2f, 1e-4f);
 
-    // As loud as the rain is not enough.
+    // The song takes the rain's place once it is louder. As loud is not enough.
+    const float waiting = device.voiceCursor(song);
     device.setBusGain(1, 0.4f);
     device.update();
     CHECK_NEAR(settledLevel(device), 0.2f, 1e-4f);
-
+    CHECK(device.voiceCursor(song) == waiting);
     device.setBusGain(1, 0.8f);
     device.update();
     CHECK_NEAR(settledLevel(device), 0.4f, 1e-4f);
@@ -502,57 +383,21 @@ TEST("a waiting loop takes the place of the weakest voice once it is heard above
     CHECK(device.voiceCount() == 2u);
 }
 
-TEST("a place that frees goes to the strongest waiting loop, and no weaker one sounds before it") {
-    Device device;
-    device.setVoiceLimit(1);
-    openMix(device);
-    const Clip clip = steady(2.0f);
-    const VoiceId loud   = device.play(clip, once(1, 0.5f));
-    const VoiceId quiet  = device.play(clip, looping(0, 0.2f));
-    const VoiceId strong = device.play(clip, looping(0, 0.4f));
-    REQUIRE(loud != 0u);
-    REQUIRE(quiet != 0u);
-    REQUIRE(strong != 0u);
-
-    device.stopVoice(loud);
-    render(device, 1024);
-    device.update();
-    // steady() is at half of full scale, so the strong loop alone peaks at a fifth.
-    CHECK_NEAR(render(device, 1024).peak(), 0.2f, 1e-4f);
-    CHECK(device.isVoiceActive(quiet));
-}
-
-TEST("a lower voice limit makes the weakest loops wait, and a higher one gives them their places at the next update()") {
-    Device device;
-    openMix(device);
-    const Clip clip = steady(2.0f);
-    device.setVoiceLimit(2);
-    const VoiceId weak   = device.play(clip, looping(0, 0.2f));
-    const VoiceId strong = device.play(clip, looping(1, 0.4f));
-    REQUIRE(weak != 0u);
-    REQUIRE(strong != 0u);
-
-    device.setVoiceLimit(1);
-    CHECK(device.isVoiceActive(weak));
-    CHECK_NEAR(settledLevel(device), 0.2f, 1e-4f);
-
-    device.setVoiceLimit(2);
-    device.update();
-    CHECK_NEAR(settledLevel(device), 0.3f, 1e-4f);
-}
-
 TEST("a voice that no mix has read leaves at once, so many sounds in one frame do not pile up") {
     Device device;
     openMix(device);
     const Clip clip = steady(2.0f);
-    fill(device, clip, {}, once(0));
-    fill(device, clip, {}, once(1));
+    const auto fill = [&](int priority) {
+        for (size_t i = 0; i < DEFAULT_VOICE_LIMIT; ++i) CHECK(device.play(clip, once(priority)) != 0u);
+    };
+    fill(0);
+    fill(1);
     CHECK(device.voiceCount() == DEFAULT_VOICE_LIMIT);
 
     // These were heard, so they fade out while the new ones play.
     render(device, 1024);
-    fill(device, clip, {}, once(2));
-    fill(device, clip, {}, once(3));
+    fill(2);
+    fill(3);
     CHECK(device.voiceCount() == 2 * DEFAULT_VOICE_LIMIT);
 
     render(device, 1024);

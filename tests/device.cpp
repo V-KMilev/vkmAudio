@@ -459,23 +459,6 @@ TEST("a mixer with no device keeps its loops, tries again and plays them once a 
 #endif
 }
 
-TEST("a sound asked for while the first device opens is heard once it has opened") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a device opens here under PulseAudio, which needs Linux");
-#else
-    Stage stage;
-    stage.start();
-    Vkm::Audio::Device device;
-    REQUIRE(device.open());
-    const Vkm::Audio::VoiceId shot = device.play(tone(4.0f), quiet(false));
-    REQUIRE(shot != 0u);
-    Frames frames(device);
-    WAIT_FOR(frames.next() && device.isPlaying());
-    WAIT_FOR(frames.next() && device.voiceCursor(shot) > 0.0f);
-    CHECK(device.isVoiceActive(shot));
-#endif
-}
-
 TEST("open() and update() do not wait for a silent server, and the device plays once it answers") {
 #if !defined(__linux__)
     Vkm::Test::skip("a server stops answering here under PulseAudio, which needs Linux");
@@ -514,10 +497,16 @@ TEST("a lost device is opened again without the caller waiting, and the sounds p
     Stage stage;
     stage.start();
     Vkm::Audio::Device device;
-    const Vkm::Audio::VoiceId loop = openPlaying(device);
-    CHECK(Vkm::Test::countInLog("Audio device open (PulseAudio") == 1);
+    REQUIRE(device.open());
+    // Both are asked for while the device still opens.
+    const Vkm::Audio::VoiceId loop = device.play(tone(1.0f), quiet(true));
     const Vkm::Audio::VoiceId shot = device.play(tone(2.0f), quiet(false));
     CHECK(shot != 0u);
+    // These frames ask for no silent sounds, which would pile up to the voice limit on a slow machine.
+    Frames hearing(device);
+    WAIT_FOR(hearing.next() && device.isPlaying());
+    WAIT_FOR(hearing.next() && device.voiceCursor(loop) > 0.0f);
+    CHECK(Vkm::Test::countInLog("Audio device open (PulseAudio") == 1);
     // Every frame also asks for a silent sound.
     const auto ask = [&device, clip = tone(0.02f)] {
         Vkm::Audio::VoiceParams once = quiet(false);
@@ -565,8 +554,6 @@ TEST("a lost device is opened again without the caller waiting, and the sounds p
     // On this server a new stream fills its buffer and then asks for nothing for two seconds.
     stage.start();
     WAIT_FOR(frames.next() && Vkm::Test::countInLog("open again") > 0);
-    // These frames ask for no silent sounds, which would pile up to the voice limit on a slow machine.
-    Frames hearing(device);
     WAIT_FOR(hearing.next() && device.voiceCursor(loop) != frozen);
     WAIT_FOR(hearing.next() && device.voiceCursor(waiting) > 0.0f);
     WAIT_FOR(hearing.next() && device.voiceCursor(unheardLoop) > 0.0f);

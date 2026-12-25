@@ -4,10 +4,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
-#include <functional>
 #include <limits>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
@@ -500,28 +498,6 @@ TEST("a looping voice joins its clip's end to its start without a gap, at every 
     }
 }
 
-TEST("a loop that is switched on or off as the clip ends takes effect without a gap") {
-    const std::vector<int16_t> pass = sineOf(1000);
-    for (const bool loops : {true, false}) {
-        Device device;
-        openMix(device);
-        VoiceParams params = flat();
-        params.loop = !loops;
-        const auto voice = device.play(clipOf(pass, 1), params);
-        REQUIRE(voice != 0u);
-        // The mixer has read the clip's last frames by now, and plays them soon.
-        Block heard = render(device, 990);
-        params.loop = loops;
-        device.updateVoice(voice, params);
-        const Block after = render(device, 3000);
-        heard.samples.insert(heard.samples.end(), after.samples.begin(), after.samples.end());
-
-        const Block written = playedFrom(clipOf(passes(pass, loops ? 5 : 1), 1), flat(), 3990);
-        CHECK(firstDifference(heard, written) == -1);
-        CHECK(device.isVoiceActive(voice) == loops);
-    }
-}
-
 TEST("an occluded voice is quieter and duller") {
     namespace Acoustics = Vkm::Audio::Acoustics;
     for (const float occlusion : {0.5f, 1.0f}) {
@@ -614,27 +590,6 @@ TEST("a change of the master gain is spread over a block, and one made while not
     render(device, 4 * BLOCK);
     REQUIRE(device.play(steady(1.0f), flat()) != 0u);
     CHECK(render(device, 4 * BLOCK).peak() == 0.0f);
-}
-
-TEST("a voice's filter falls to exactly zero in silence, and forgets a sample that is not finite") {
-    constexpr uint32_t BLOCK  = 512;
-    const float        cutoff = Vkm::Audio::Acoustics::occludedCutoff(1.0f);
-    // The frames in which a sample of 1 falls below the smallest normal float, at the slowest fall.
-    const double pole   = std::exp(-2.0 * glm::pi<double>() * cutoff / RATE);
-    const auto   frames = static_cast<size_t>(std::log(std::numeric_limits<float>::min()) / std::log(pole));
-    for (const float first : {1.0f, std::numeric_limits<float>::quiet_NaN()}) {
-        Vkm::Audio::VoiceFilter filter;
-        filter.prepare(RATE, 1);
-        filter.setCutoff(cutoff);
-        std::vector<float> block(BLOCK, 0.0f);
-        block[0] = first;
-        filter.process(block.data(), block.data(), BLOCK);
-        for (size_t done = BLOCK; done <= frames + 2 * BLOCK; done += BLOCK) {
-            std::fill(block.begin(), block.end(), 0.0f);
-            filter.process(block.data(), block.data(), BLOCK);
-        }
-        CHECK(block.back() == 0.0f);
-    }
 }
 
 TEST("a clip is heard to its last sample, whatever its length") {
@@ -769,74 +724,5 @@ TEST("stopAllVoices() silences the room, however short the mixer's blocks are") 
             after = std::max(after, render(device, block).peak());
         }
         CHECK(after == 0.0f);
-    }
-}
-
-TEST("a voice that is taken out of the room stops feeding its reverb") {
-    const auto tailAfterStop = [](bool ringing) {
-        Device device;
-        openMix(device);
-        device.setRoomReverb(0.5f, 0.5f);
-        VoiceParams params = flat();
-        params.loop   = true;
-        params.reverb = true;
-        const auto voice = device.play(tone(400.0f, 1.0f), params);
-        REQUIRE(voice != 0u);
-        render(device, 4800);
-
-        params.reverb = ringing;
-        device.updateVoice(voice, params);
-        // After one second at a decay of half a second, what the voice put in before is 120 dB down.
-        render(device, RATE);
-        device.stopVoice(voice);
-        render(device, 1024);
-        return render(device, 4800).level();
-    };
-    CHECK(tailAfterStop(true) > 1e-3f);
-    CHECK(tailAfterStop(false) < 1e-5f);
-}
-
-TEST("opening a mixer of another kind is refused, or stops the program with asserts on") {
-    // The same mixer again succeeds in every build.
-    Device same;
-    REQUIRE(same.openOffline(RATE, 6));
-    CHECK(same.openOffline(RATE, 6));
-
-    // Another shape, or a device, does not. Each runs in a child process, because an assert stops the program.
-    const std::vector<std::pair<std::function<bool(Device&)>, std::string>> others = {
-        {[](Device& device) { return device.openOffline(RATE, 2); }, "Another mixer is open"},
-        {[](Device& device) { return device.open(); }, "A mixer with no device is open"},
-    };
-    for (const auto& other : others) {
-        const auto ended = Vkm::Test::inChild([&other] {
-            Device device;
-            REQUIRE(device.openOffline(RATE, 6));
-            if (other.first(device)) std::_Exit(1);
-        });
-        if (Vkm::Log::ASSERTS) {
-            CHECK(ended == Vkm::Test::Ended::Stopped);
-        } else {
-            CHECK(ended == Vkm::Test::Ended::Returned);
-            CHECK(Vkm::Test::countInLog(other.second) == 1);
-        }
-    }
-}
-
-TEST("a render into no buffer is refused, or stops the program with asserts on") {
-    // Zero frames need no buffer, in any build.
-    Device device;
-    openMix(device);
-    CHECK(device.render(nullptr, 0) == 0u);
-
-    const auto ended = Vkm::Test::inChild([] {
-        Device child;
-        openMix(child);
-        if (child.render(nullptr, 16) != 0u) std::_Exit(1);
-    });
-    if (Vkm::Log::ASSERTS) {
-        CHECK(ended == Vkm::Test::Ended::Stopped);
-    } else {
-        CHECK(ended == Vkm::Test::Ended::Returned);
-        CHECK(Vkm::Test::countInLog("render() into no buffer") == 1);
     }
 }

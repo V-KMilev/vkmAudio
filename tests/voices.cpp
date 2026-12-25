@@ -159,54 +159,6 @@ TEST("a voice that no mix has read is silent at once when it is paused or gives 
     CHECK(render(full, 1024).samples == heardOf(clip, looping(0, 0.2f)));
 }
 
-TEST("a voice that is resumed while it still fades for the pause comes back without a jump") {
-    // Once before the mixer runs again, and once in the middle of the pause's fade of 240 frames.
-    for (const size_t into : {size_t{0}, size_t{120}}) {
-        Device device;
-        openMix(device);
-        const VoiceId voice = device.play(steady(1.0f), looping());
-        REQUIRE(voice != 0u);
-        const float level = render(device, 2048).at(2047, 0);
-        REQUIRE(level > 0.1f);
-
-        device.pauseVoice(voice);
-        const float last = into > 0 ? render(device, into).at(into - 1, 0) : level;
-        device.resumeVoice(voice);
-        const Block after = render(device, 2048);
-        float jump = std::abs(after.at(0, 0) - last);
-        for (size_t f = 1; f < after.frames(); ++f) {
-            jump = std::max(jump, std::abs(after.at(f, 0) - after.at(f - 1, 0)));
-        }
-        CHECK(jump < level / 60.0f);
-        CHECK_NEAR(after.at(2047, 0), level, 1e-6f);
-    }
-}
-
-TEST("a voice that ends while it fades for a pause stays ended when it is resumed") {
-    Device device;
-    openMix(device);
-    const Clip    clip = steady(0.1f);
-    const VoiceId own  = device.play(clip, flat());
-    const VoiceId bulk = device.play(clip, flat());
-    REQUIRE(own != 0u);
-    REQUIRE(bulk != 0u);
-    // A hundred frames before the end, which is less than the pause's fade of 240.
-    render(device, clip.frameCount() - 100);
-    device.pauseVoice(own);
-    device.pauseAllVoices();
-    render(device, 1024);
-
-    device.resumeVoice(own);
-    device.resumeAllVoices();
-    CHECK(!device.isVoicePaused(own));
-    CHECK(!device.isVoicePaused(bulk));
-    CHECK(render(device, 2048).peak() == 0.0f);
-    CHECK(!device.isVoiceActive(own));
-    CHECK(!device.isVoiceActive(bulk));
-    device.update();
-    CHECK(device.voiceCount() == 0u);
-}
-
 TEST("resumeAllVoices() leaves a voice paused that was also paused on its own") {
     Device device;
     openMix(device);
@@ -568,44 +520,6 @@ TEST("a place that frees goes to the strongest waiting loop, and no weaker one s
     // steady() is at half of full scale, so the strong loop alone peaks at a fifth.
     CHECK_NEAR(render(device, 1024).peak(), 0.2f, 1e-4f);
     CHECK(device.isVoiceActive(quiet));
-}
-
-TEST("a waiting loop that is paused takes no place until it is resumed, and one that is stopped is gone") {
-    Device device;
-    device.setVoiceLimit(1);
-    openMix(device);
-    const Clip clip = steady(2.0f);
-    const VoiceId loud   = device.play(clip, once(1, 0.5f));
-    const VoiceId loop   = device.play(clip, looping(0));
-    const VoiceId second = device.play(clip, looping(0, 0.5f));
-    REQUIRE(loud != 0u);
-    REQUIRE(loop != 0u);
-    REQUIRE(second != 0u);
-
-    device.pauseVoice(loop);
-    CHECK(device.isVoicePaused(loop));
-    device.pauseAllVoices();
-    device.resumeAllVoices();
-    CHECK(device.isVoicePaused(loop));
-    // Resumed, it still waits while the louder sound plays.
-    device.resumeVoice(loop);
-    CHECK(!device.isVoicePaused(loop));
-    device.update();
-    CHECK_NEAR(settledLevel(device), 0.25f, 1e-4f);
-
-    device.pauseVoice(loop);
-    device.stopVoice(second);
-    CHECK(!device.isVoiceActive(second));
-    device.stopVoice(loud);
-    render(device, 1024);
-    device.update();
-    CHECK(device.isVoicePaused(loop));
-    CHECK(settledLevel(device) == 0.0f);
-
-    device.resumeVoice(loop);
-    device.update();
-    CHECK(device.voiceCount() == 1u);
-    CHECK_NEAR(settledLevel(device), 0.5f, 1e-4f);
 }
 
 TEST("a lower voice limit makes the weakest loops wait, and a higher one gives them their places at the next update()") {

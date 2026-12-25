@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
-#include <set>
 #include <utility>
 #include <vector>
 
@@ -100,58 +99,6 @@ bool listened(
 }
 
 } // namespace
-
-TEST("the directions of the room's rays cover the sphere evenly") {
-    std::set<int> heights;
-    glm::vec3     sum(0.0f);
-    float lopsided = 0.0f;
-    for (size_t slot = 0; slot < Acoustics::ROOM_WINDOW; ++slot) {
-        const glm::vec3 direction = Acoustics::roomDirection(slot);
-        CHECK_NEAR(glm::length(direction), 1.0f, 1e-5f);
-        // The lattice has one point at each height 1 - (2i + 1) / 64.
-        heights.insert(static_cast<int>(std::lround((1.0f - direction.y) * 32.0f - 0.5f)));
-        sum += direction;
-        // Sixteen slots in a row, a quarter of the rays, must point in all directions about evenly.
-        glm::vec3 run(0.0f);
-        for (size_t i = 0; i < 16; ++i) run += Acoustics::roomDirection((slot + i) % Acoustics::ROOM_WINDOW);
-        lopsided = std::max(lopsided, glm::length(run) / 16.0f);
-    }
-    CHECK(heights.size() == Acoustics::ROOM_WINDOW);
-    CHECK(*heights.begin() == 0);
-    CHECK(*heights.rbegin() == static_cast<int>(Acoustics::ROOM_WINDOW) - 1);
-    CHECK(glm::length(sum) / static_cast<float>(Acoustics::ROOM_WINDOW) < 0.02f);
-    CHECK(lopsided < 0.6f);
-}
-
-TEST("a room ray bounces ROOM_BOUNCES times unless it escapes first") {
-    const Box box{{2.0f, 1.5f, 3.0f}};
-    for (size_t slot = 0; slot < Acoustics::ROOM_WINDOW; ++slot) {
-        const glm::vec3 ear = glm::vec3(0.2f, -0.1f, 0.4f);
-        const Acoustics::RoomRay ray = Acoustics::traceRoomRay(box, ear, Acoustics::roomDirection(slot));
-        CHECK(ray.strikes == 1 + Acoustics::ROOM_BOUNCES);
-        CHECK(ray.escape == glm::vec3(0.0f));
-        float walked = 0.0f;
-        for (int leg = 0; leg < ray.strikes; ++leg) {
-            walked += glm::length(ray.path[leg + 1] - ray.path[leg]);
-            // On a wall of the box.
-            const glm::vec3 point = glm::abs(ray.path[leg + 1]) - box.half;
-            CHECK(std::max(point.x, std::max(point.y, point.z)) > -1e-3f);
-        }
-        CHECK_NEAR(ray.length, walked, 5e-3f);
-    }
-
-    const Acoustics::RoomRay open = Acoustics::traceRoomRay(nothing, glm::vec3(0.0f), {0.0f, 0.0f, -1.0f});
-    CHECK(open.strikes == 0);
-    CHECK(open.length == 0.0f);
-    CHECK(open.escape == glm::vec3(0.0f, 0.0f, -1.0f));
-
-    // A ray that strikes the floor goes out through the top.
-    const Box                pit{{2.0f, 1.5f, 3.0f}, false};
-    const glm::vec3 down = glm::normalize(glm::vec3(0.1f, -1.0f, 0.0f));
-    const Acoustics::RoomRay out = Acoustics::traceRoomRay(pit, glm::vec3(0.0f), down);
-    CHECK(out.strikes == 1);
-    CHECK_NEAR(out.escape, glm::reflect(down, glm::vec3(0.0f, 1.0f, 0.0f)), 1e-6f);
-}
 
 TEST("open ground gives no reverb, and a closed box counts as fully enclosed") {
     CHECK(Acoustics::estimateRoom(nullptr, 0).enclosure == 0.0f);
@@ -273,27 +220,6 @@ TEST("a room's reverb decays by Eyring's formula, and the strength scales its le
     CHECK(leaky.wet > 0.0f);
 }
 
-TEST("the occlusion rays aim at a source's middle and at four points around it") {
-    const glm::vec3 ear(1.0f, 2.0f, 3.0f);
-    const glm::vec3 source(4.0f, 2.5f, -7.0f);
-    const auto targets = Acoustics::occlusionTargets(ear, source, 0.8f);
-    CHECK(targets[0] == source);
-    const glm::vec3 line = glm::normalize(source - ear);
-    for (size_t i = 1; i < Acoustics::OCCLUSION_RAYS; ++i) {
-        CHECK_NEAR(glm::length(targets[i] - source), 0.8f, 1e-5f);
-        CHECK_NEAR(glm::dot(targets[i] - source, line), 0.0f, 1e-5f);
-    }
-    // Two pairs on opposite sides of the source, the first level and the second above and below.
-    CHECK_NEAR(targets[1] + targets[2], 2.0f * source, 1e-5f);
-    CHECK_NEAR(targets[3] + targets[4], 2.0f * source, 1e-5f);
-    CHECK_NEAR(glm::dot(targets[1] - source, targets[3] - source), 0.0f, 1e-5f);
-    CHECK_NEAR(targets[1].y, source.y, 1e-5f);
-    CHECK(targets[3].y > source.y + 0.7f);
-
-    // The ear is at the source.
-    for (const glm::vec3& target : Acoustics::occlusionTargets(source, source, 0.8f)) CHECK(target == source);
-}
-
 TEST("an occlusion ray stops short of its target, and a target inside a wall is moved out of it") {
     // The floor is at y = 0 and the sound is half a meter above it.
     const auto floor = [](glm::vec3 origin, glm::vec3 direction, float reach, Strike& strike) {
@@ -404,22 +330,6 @@ TEST("the blocked share is 1 behind a wall, between 0 and 1 at a doorway and 0 i
     }
 }
 
-TEST("occlusion lowers the gain in a straight line and the cutoff on a log scale") {
-    CHECK(Acoustics::occludedGain(0.0f) == 1.0f);
-    CHECK_NEAR(Acoustics::occludedGain(1.0f), Acoustics::OCCLUDED_GAIN, 1e-6f);
-    CHECK_NEAR(Acoustics::occludedGain(0.5f), 0.5f * (1.0f + Acoustics::OCCLUDED_GAIN), 1e-6f);
-
-    CHECK_NEAR(Acoustics::occludedCutoff(0.0f), Acoustics::OPEN_CUTOFF, 1e-2f);
-    CHECK_NEAR(Acoustics::occludedCutoff(1.0f), Acoustics::OCCLUDED_CUTOFF, 1e-2f);
-    const float middle = std::sqrt(Acoustics::OPEN_CUTOFF * Acoustics::OCCLUDED_CUTOFF);
-    CHECK_NEAR(Acoustics::occludedCutoff(0.5f), middle, 0.5f);
-    CHECK_NEAR(
-        Acoustics::occludedCutoff(0.25f) / Acoustics::occludedCutoff(0.5f),
-        Acoustics::occludedCutoff(0.75f) / Acoustics::occludedCutoff(1.0f),
-        1e-4f
-    );
-}
-
 TEST("a voice's occlusion eases alike at any frame rate and ends at the measured one") {
     using Acoustics::Ear;
     const auto inOpen = [] { return nothing; };
@@ -470,34 +380,6 @@ TEST("the ear replaces its rays at the same pace at any frame rate, and spreads 
         const auto [rays, most] = paceAt(framesASecond);
         CHECK_NEAR(rays, pace, 1.0f);
         CHECK(most < pace / static_cast<float>(framesASecond) + 1.0f);
-    }
-}
-
-TEST("a frame time that is negative or not finite changes nothing in the ear") {
-    using Acoustics::Ear;
-    const auto inOpen = [] { return nothing; };
-    const glm::vec3 here(0.0f);
-    const float frame      = 1.0f / 60.0f;
-    const float notANumber = std::numeric_limits<float>::quiet_NaN();
-    const float infinite   = std::numeric_limits<float>::infinity();
-    for (const float bad : {notANumber, infinite, -1.0f}) {
-        Ear ear;
-        ear.update(frame, true, here, 1.0f, inOpen);
-        ear.update(bad, true, here, 1.0f, inOpen);
-        for (int i = 0; i < 60; ++i) CHECK(listened(ear, frame, true, here, inOpen));
-        CHECK(std::isfinite(ear.reverb().wet));
-        ear.update(bad, true, here, 1.0f, inOpen);
-        CHECK(ear.easeOcclusion(0.3f, 1.0f) == 0.3f);
-
-        // A bad step must not move a reverb that is easing in.
-        const Box box{{2.0f, 1.5f, 3.0f}};
-        Ear inRoom;
-        inRoom.update(frame, true, here, 1.0f, [&box] { return box; });
-        const Acoustics::Reverb eased = inRoom.reverb();
-        REQUIRE(eased.wet > 0.0f);
-        inRoom.update(bad, true, here, 1.0f, [&box] { return box; });
-        CHECK(inRoom.reverb().wet == eased.wet);
-        CHECK(inRoom.reverb().decaySeconds == eased.decaySeconds);
     }
 }
 

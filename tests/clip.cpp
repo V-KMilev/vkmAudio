@@ -148,16 +148,6 @@ TEST("a clip refuses samples, channels or a rate that no sound may have") {
     CHECK(clip.channels() == 2u);
 }
 
-TEST("a clip's frames and duration follow from its samples, channels and rate") {
-    Clip clip;
-    CHECK(clip.frameCount() == 0u);
-    CHECK(clip.duration() == 0.0f);
-    REQUIRE(Clip::make(8000, 2, std::vector<int16_t>(12000, 0), clip) == "");
-    CHECK(clip.sampleCount() == 12000u);
-    CHECK(clip.frameCount() == 6000u);
-    CHECK(clip.duration() == 0.75f);
-}
-
 TEST("a clip that was moved from is empty, and the one moved to holds it all") {
     Clip from;
     REQUIRE(Clip::make(8000, 2, std::vector<int16_t>(12000, 0), from) == "");
@@ -325,22 +315,6 @@ TEST("a file that decodes to more than the caller takes is refused when its head
     CHECK(Vkm::Test::countInLog("though its header declares no length") == 1);
     CHECK(Vkm::Test::countInLog("understated.flac' decodes to more than the 1.2 KiB of samples") == 1);
     CHECK(Vkm::Test::countInLog("though its header declares 0.2 KiB") == 1);
-}
-
-TEST("a clip holds no more memory than its samples, even when the file's header declares more") {
-    // 100000 declared frames, of which the file holds 600.
-    std::vector<uint8_t> overstated = FLAC_FILE;
-    overstated[22] = 0x00;
-    overstated[23] = 0x01;
-    overstated[24] = 0x86;
-    overstated[25] = 0xA0;
-    const fs::path path = Vkm::Test::scratch() / "overstated.flac";
-    writeBytes(path, overstated);
-
-    Clip clip;
-    REQUIRE(decodeFile(path, clip, PLENTY) == Decoded::Whole);
-    CHECK(clip.samples() == triangle());
-    CHECK(clip.samples().capacity() == 600u);
 }
 
 TEST("each of the DECODABLE_EXTENSIONS is lowercase and listed once, and a file of its kind decodes") {

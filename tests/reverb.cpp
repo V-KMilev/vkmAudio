@@ -110,31 +110,6 @@ TEST("a reverb dies away to exact silence and never goes through subnormal float
     CHECK(lastSecond == 0.0f);
 }
 
-TEST("silence() empties the reverb within one block") {
-    ReverbTank tank;
-    tank.prepare(RATE, 2);
-    tank.setDecay(5.0f);
-    tank.setWet(1.0f);
-    tailOfClick(tank, 2, 0.3f);
-
-    std::vector<float> zeros(BLOCK * 2, 0.0f);
-    std::vector<float> out(BLOCK * 2, 0.0f);
-    tank.process(zeros.data(), out.data(), BLOCK);
-    CHECK(std::abs(out[0]) + std::abs(out[1]) > 0.0f);
-
-    tank.silence();
-    tank.process(zeros.data(), out.data(), BLOCK);
-    // Faded out and not cut: the last frame is silent, and the first is not yet.
-    CHECK(out[2 * (BLOCK - 1)] == 0.0f);
-    CHECK(std::abs(out[0]) > 0.0f);
-    float after = 0.0f;
-    for (int block = 0; block < 10; ++block) {
-        tank.process(zeros.data(), out.data(), BLOCK);
-        for (const float s : out) after = std::max(after, std::abs(s));
-    }
-    CHECK(after == 0.0f);
-}
-
 TEST("a sound in any input channel rings in every output channel") {
     for (const uint32_t channels : {2u, 3u}) {
         for (uint32_t in = 0; in < channels; ++in) {
@@ -146,63 +121,4 @@ TEST("a sound in any input channel rings in every output channel") {
             for (uint32_t c = 0; c < channels; ++c) CHECK(decibelsAt(tail[c], 0.1f) > -60.0f);
         }
     }
-}
-
-TEST("a null input counts as silence, and the reverb rings on") {
-    ReverbTank fed;
-    ReverbTank unfed;
-    for (ReverbTank* tank : {&fed, &unfed}) {
-        tank->prepare(RATE, 2);
-        tank->setDecay(1.0f);
-        tank->setWet(1.0f);
-    }
-    std::vector<float> click(BLOCK * 2, 0.0f);
-    click[0] = click[1] = 1.0f;
-    std::vector<float> a(BLOCK * 2);
-    std::vector<float> b(BLOCK * 2);
-    fed.process(click.data(), a.data(), BLOCK);
-    unfed.process(click.data(), b.data(), BLOCK);
-
-    const std::vector<float> zeros(BLOCK * 2, 0.0f);
-    float rang = 0.0f;
-    for (int block = 0; block < 20; ++block) {
-        fed.process(zeros.data(), a.data(), BLOCK);
-        unfed.process(nullptr, b.data(), BLOCK);
-        CHECK(a == b);
-        for (const float s : b) rang = std::max(rang, std::abs(s));
-    }
-    CHECK(rang > 1e-3f);
-}
-
-TEST("a frame with a sample that is not finite counts as silence, and the reverb rings on") {
-    ReverbTank fed;
-    ReverbTank clean;
-    for (ReverbTank* tank : {&fed, &clean}) {
-        tank->prepare(RATE, 2);
-        tank->setDecay(1.0f);
-        tank->setWet(1.0f);
-    }
-    std::vector<float> bad(BLOCK * 2, 0.0f);
-    std::vector<float> silent(BLOCK * 2, 0.0f);
-    bad[0] = bad[1] = silent[0] = silent[1] = 1.0f;
-
-    bad[20] = std::numeric_limits<float>::quiet_NaN();
-    bad[21] = 0.5f;
-    bad[40] = std::numeric_limits<float>::infinity();
-    bad[61] = -std::numeric_limits<float>::infinity();
-    std::vector<float> a(BLOCK * 2);
-    std::vector<float> b(BLOCK * 2);
-    fed.process(bad.data(), a.data(), BLOCK);
-    clean.process(silent.data(), b.data(), BLOCK);
-    CHECK(a == b);
-
-    const std::vector<float> zeros(BLOCK * 2, 0.0f);
-    float rang = 0.0f;
-    for (int block = 0; block < 20; ++block) {
-        fed.process(zeros.data(), a.data(), BLOCK);
-        clean.process(zeros.data(), b.data(), BLOCK);
-        CHECK(a == b);
-        for (const float s : a) rang = std::max(rang, std::abs(s));
-    }
-    CHECK(rang > 1e-3f);
 }

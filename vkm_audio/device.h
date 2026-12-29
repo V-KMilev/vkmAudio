@@ -144,7 +144,7 @@ class Device {
          *
          * A voice that plays once ends when it gives way. A looping one waits, silent, and plays on from where it was once a place is free or it ranks above a playing voice (update).
          *
-         * @param clip The clip to play. An empty one gives no voice.
+         * @param clip The clip to play. One without samples gives no voice.
          * @param params The voice's parameters as it starts.
          * @return The new voice, or 0 when the mixer is closed, when no voice gives way to a sound that plays once, or when the sound could not be created. A loop that no voice gives way to waits from its start. A sound that does not loop is also refused after a device was lost, or the library has said that no device plays, until one does. One asked for while the first device opens waits for it.
          */

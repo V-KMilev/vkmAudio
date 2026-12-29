@@ -135,8 +135,11 @@ TEST("a clip refuses samples, channels or a rate that no sound may have") {
         CHECK(Clip::make(100, 1, std::vector<int16_t>{7, 8, 9}, clip) == "");
         const Clip held = clip;
         const std::string fault = Clip::make(rate, channels, std::vector<int16_t>(samples, 0), clip);
+        Clip unheard;
+        CHECK(Clip::makeUnheard(rate, channels, samples, unheard) == fault);
         // A refusal leaves the clip as it was.
         if (!fault.empty()) {
+            CHECK(unheard.frameCount() == 0u);
             CHECK(&clip.samples() == &held.samples());
             CHECK(clip.samples() == std::vector<int16_t>{7, 8, 9});
             CHECK(clip.channels() == 1u);
@@ -153,11 +156,22 @@ TEST("a clip refuses samples, channels or a rate that no sound may have") {
     CHECK(refusal(Clip::MAX_SAMPLE_RATE, 2, 10) == "");
     CHECK(refusal(44100, 2, 11) == "11 samples do not divide into 2 channels");
     CHECK(refusal(44100, 2, 0) == "it holds no samples");
+}
 
-    Clip clip;
-    REQUIRE(Clip::make(8000, 2, std::vector<int16_t>(12000, 0), clip) == "");
-    CHECK(clip.sampleRate() == 8000u);
-    CHECK(clip.channels() == 2u);
+TEST("a clip tells its length with its samples or without them") {
+    Clip whole;
+    Clip unheard;
+    REQUIRE(Clip::make(8000, 2, std::vector<int16_t>(12000, 0), whole) == "");
+    REQUIRE(Clip::makeUnheard(8000, 2, 12000, unheard) == "");
+    for (const Clip* clip : {&whole, &unheard}) {
+        CHECK(clip->sampleRate() == 8000u);
+        CHECK(clip->channels() == 2u);
+        CHECK(clip->frameCount() == 6000u);
+        CHECK(clip->duration() == 0.75f);
+    }
+    CHECK(whole.sampleCount() == 12000u);
+    CHECK(unheard.sampleCount() == 0u);
+    CHECK(unheard.samples().empty());
 }
 
 TEST("a clip that was moved from is empty, and the one moved to holds it all") {

@@ -43,7 +43,7 @@ float settledLevel(Device& device) {
 
 } // namespace
 
-TEST("play() never gives an id twice, and gives none for an empty clip or a closed device") {
+TEST("play() never gives an id twice, and gives none for a clip without samples or a closed device") {
     Device     device;
     const Clip clip = tone(300.0f, 0.01f);
     CHECK(device.play(clip, flat()) == 0u);
@@ -62,6 +62,9 @@ TEST("play() never gives an id twice, and gives none for an empty clip or a clos
         CHECK(device.voiceCount() == 0u);
     }
 
+    Clip unheard;
+    REQUIRE(Clip::makeUnheard(8000, 1, 80, unheard) == "");
+    CHECK(device.play(unheard, flat()) == 0u);
     CHECK(device.play(Clip{}, flat()) == 0u);
     const VoiceId before = device.play(clip, flat());
     CHECK(before != 0u);

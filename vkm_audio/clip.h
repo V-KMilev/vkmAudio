@@ -11,7 +11,7 @@ namespace Vkm::Audio {
 /**
  * @brief A sound: its decoded, interleaved PCM samples, with their rate and channel count.
  *
- * It is always either valid or empty. Only make() fills one, and the contents never change afterwards. An empty clip plays nothing.
+ * It is always either valid or empty. Only make() and makeUnheard() fill one, and the contents never change afterwards. A clip without samples plays nothing.
  */
 class Clip {
     public:
@@ -46,6 +46,22 @@ class Clip {
             Clip& out
         );
 
+        /**
+         * @brief Make @p out a clip that tells a sound's length and holds no samples, for a program that plays nothing, such as a game's server.
+         *
+         * @param sampleRate  As make() takes it.
+         * @param channels    As make() takes it.
+         * @param sampleCount How many samples make() would take.
+         * @param out         The clip made. It is untouched when the sound is refused.
+         * @return What make() returns for such samples.
+         */
+        static std::string makeUnheard(
+            uint32_t sampleRate,
+            uint32_t channels,
+            uint64_t sampleCount,
+            Clip& out
+        );
+
     public:
         /// Frames per second, as recorded, or zero for an empty clip.
         uint32_t sampleRate() const { return m_sound ? m_sound->sampleRate : 0; }
@@ -56,15 +72,15 @@ class Clip {
         /**
          * @brief The interleaved PCM samples.
          *
-         * An empty clip has none.
+         * An empty clip has none, and neither has one of makeUnheard().
          */
         const std::vector<int16_t>& samples() const;
 
-        /// The number of samples across all channels.
+        /// The number of samples that it holds, across all channels.
         size_t sampleCount() const { return m_sound ? m_sound->samples.size() : 0; }
 
         /// The length in frames, where a frame holds one sample for each channel.
-        uint64_t frameCount() const { return m_sound ? sampleCount() / m_sound->channels : 0; }
+        uint64_t frameCount() const { return m_sound ? m_sound->frames : 0; }
 
         /// The length in seconds, or 0 for an empty clip.
         float duration() const {
@@ -75,11 +91,12 @@ class Clip {
     private:
         friend class Device;
 
-        /// What make() made, as one object, so that a clip has every part or none.
+        /// What make() or makeUnheard() made, as one object, so that a clip has every part or none.
         struct Sound {
             uint32_t             sampleRate = 0;
             uint32_t             channels   = 0;
-            std::vector<int16_t> samples;
+            uint64_t             frames     = 0;
+            std::vector<int16_t> samples;  ///< Empty in a clip of makeUnheard().
         };
 
     private:

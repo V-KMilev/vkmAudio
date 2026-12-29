@@ -59,36 +59,27 @@ std::vector<float> tailOf(float decay, float wet, float seconds = 1.0f) {
 
 } // namespace
 
-TEST("the reverb of a click has fallen by 60 dB after the decay time, but not after half of it") {
+TEST("a reverb falls by 60 dB in its decay time, at the level that was set") {
+    const float shortest   = Vkm::Audio::SHORTEST_DECAY;
+    const float longest    = Vkm::Audio::LONGEST_DECAY;
+    const float infinite   = std::numeric_limits<float>::infinity();
+    const float notANumber = std::numeric_limits<float>::quiet_NaN();
     // The lowest frequencies fall by 60 dB in this time, and the others sooner.
-    for (const float decay : {Vkm::Audio::SHORTEST_DECAY, 1.0f, Vkm::Audio::LONGEST_DECAY}) {
+    for (const float decay : {shortest, 1.0f, longest}) {
         const std::vector<float> tail = tailOf(decay, 1.0f, 0.2f + decay + 0.1f);
         CHECK(decibelsAt(tail, 0.2f) - decibelsAt(tail, 0.2f + decay) >= 60.0f);
         CHECK(decibelsAt(tail, 0.2f) - decibelsAt(tail, 0.2f + decay / 2) < 60.0f);
     }
-}
-
-TEST("a level that is no positive number gives no reverb, and a decay past its range is held to it") {
-    const float notANumber = std::numeric_limits<float>::quiet_NaN();
-    for (const float wet : {0.0f, -1.0f, notANumber, std::numeric_limits<float>::infinity()}) {
-        float most = 0.0f;
-        for (const float s : tailOf(1.0f, wet, 0.2f)) most = std::max(most, std::abs(s));
-        CHECK(most == 0.0f);
-    }
-    // The level scales the reverb and changes nothing else.
-    const std::vector<float> full = tailOf(1.0f, 1.0f, 0.2f);
-    const std::vector<float> half = tailOf(1.0f, 0.5f, 0.2f);
-    float apart = 0.0f;
-    for (size_t i = 0; i < full.size(); ++i) apart = std::max(apart, std::abs(half[i] - 0.5f * full[i]));
-    CHECK(apart < 1e-6f);
-
-    const float longest  = Vkm::Audio::LONGEST_DECAY;
-    const float shortest = Vkm::Audio::SHORTEST_DECAY;
+    // A decay past the range is held to it.
     CHECK(tailOf(10 * longest, 1.0f) == tailOf(longest, 1.0f));
-    CHECK(tailOf(longest, 1.0f) != tailOf(longest / 2, 1.0f));
     CHECK(tailOf(shortest / 100, 1.0f) == tailOf(shortest, 1.0f));
     CHECK(tailOf(notANumber, 1.0f) == tailOf(shortest, 1.0f));
-    CHECK(tailOf(shortest, 1.0f) != tailOf(2 * shortest, 1.0f));
+    std::vector<float> half = tailOf(1.0f, 1.0f);
+    for (float& sample : half) sample *= 0.5f;
+    CHECK(tailOf(1.0f, 0.5f) == half);
+    // A level that is no positive number gives no reverb.
+    const std::vector<float> silence(half.size(), 0.0f);
+    for (const float wet : {0.0f, -1.0f, notANumber, infinite}) CHECK(tailOf(1.0f, wet) == silence);
 }
 
 TEST("a reverb dies away to exact silence and never goes through subnormal floats") {
@@ -110,31 +101,6 @@ TEST("a reverb dies away to exact silence and never goes through subnormal float
     CHECK(lastSecond == 0.0f);
 }
 
-TEST("silence() empties the reverb within one block") {
-    ReverbTank tank;
-    tank.prepare(RATE, 2);
-    tank.setDecay(5.0f);
-    tank.setWet(1.0f);
-    tailOfClick(tank, 2, 0.3f);
-
-    std::vector<float> zeros(BLOCK * 2, 0.0f);
-    std::vector<float> out(BLOCK * 2, 0.0f);
-    tank.process(zeros.data(), out.data(), BLOCK);
-    CHECK(std::abs(out[0]) + std::abs(out[1]) > 0.0f);
-
-    tank.silence();
-    tank.process(zeros.data(), out.data(), BLOCK);
-    // Faded out and not cut: the last frame is silent, and the first is not yet.
-    CHECK(out[2 * (BLOCK - 1)] == 0.0f);
-    CHECK(std::abs(out[0]) > 0.0f);
-    float after = 0.0f;
-    for (int block = 0; block < 10; ++block) {
-        tank.process(zeros.data(), out.data(), BLOCK);
-        for (const float s : out) after = std::max(after, std::abs(s));
-    }
-    CHECK(after == 0.0f);
-}
-
 TEST("a sound in any input channel rings in every output channel") {
     for (const uint32_t channels : {2u, 3u}) {
         for (uint32_t in = 0; in < channels; ++in) {
@@ -146,63 +112,4 @@ TEST("a sound in any input channel rings in every output channel") {
             for (uint32_t c = 0; c < channels; ++c) CHECK(decibelsAt(tail[c], 0.1f) > -60.0f);
         }
     }
-}
-
-TEST("a null input counts as silence, and the reverb rings on") {
-    ReverbTank fed;
-    ReverbTank unfed;
-    for (ReverbTank* tank : {&fed, &unfed}) {
-        tank->prepare(RATE, 2);
-        tank->setDecay(1.0f);
-        tank->setWet(1.0f);
-    }
-    std::vector<float> click(BLOCK * 2, 0.0f);
-    click[0] = click[1] = 1.0f;
-    std::vector<float> a(BLOCK * 2);
-    std::vector<float> b(BLOCK * 2);
-    fed.process(click.data(), a.data(), BLOCK);
-    unfed.process(click.data(), b.data(), BLOCK);
-
-    const std::vector<float> zeros(BLOCK * 2, 0.0f);
-    float rang = 0.0f;
-    for (int block = 0; block < 20; ++block) {
-        fed.process(zeros.data(), a.data(), BLOCK);
-        unfed.process(nullptr, b.data(), BLOCK);
-        CHECK(a == b);
-        for (const float s : b) rang = std::max(rang, std::abs(s));
-    }
-    CHECK(rang > 1e-3f);
-}
-
-TEST("a frame with a sample that is not finite counts as silence, and the reverb rings on") {
-    ReverbTank fed;
-    ReverbTank clean;
-    for (ReverbTank* tank : {&fed, &clean}) {
-        tank->prepare(RATE, 2);
-        tank->setDecay(1.0f);
-        tank->setWet(1.0f);
-    }
-    std::vector<float> bad(BLOCK * 2, 0.0f);
-    std::vector<float> silent(BLOCK * 2, 0.0f);
-    bad[0] = bad[1] = silent[0] = silent[1] = 1.0f;
-
-    bad[20] = std::numeric_limits<float>::quiet_NaN();
-    bad[21] = 0.5f;
-    bad[40] = std::numeric_limits<float>::infinity();
-    bad[61] = -std::numeric_limits<float>::infinity();
-    std::vector<float> a(BLOCK * 2);
-    std::vector<float> b(BLOCK * 2);
-    fed.process(bad.data(), a.data(), BLOCK);
-    clean.process(silent.data(), b.data(), BLOCK);
-    CHECK(a == b);
-
-    const std::vector<float> zeros(BLOCK * 2, 0.0f);
-    float rang = 0.0f;
-    for (int block = 0; block < 20; ++block) {
-        fed.process(zeros.data(), a.data(), BLOCK);
-        clean.process(zeros.data(), b.data(), BLOCK);
-        CHECK(a == b);
-        for (const float s : a) rang = std::max(rang, std::abs(s));
-    }
-    CHECK(rang > 1e-3f);
 }

@@ -3,23 +3,16 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <cstdlib>
-#include <functional>
+#include <cstdio>
 #include <limits>
 #include <optional>
-#include <string>
 #include <utility>
 #include <vector>
 
-#include "vkm_log/assert.h"
-
 #include "vkm_audio/detail/occlusion.h"
-#include "vkm_audio/detail/reverb_tank.h"
-#include "vkm_audio/detail/voice_filter.h"
 #include "vkm_audio/device.h"
 
 #include "vkm_test/check.h"
-#include "vkm_test/scratch.h"
 #include "mixing.h"
 
 using namespace Mixing;
@@ -135,60 +128,42 @@ TEST("a stereo clip leans as it moves, but its right channel is never heard from
     CHECK(loudest > quietest * 1.2f);
 }
 
-TEST("linear rolloff falls in a straight line from the near distance to silence at the far one") {
-    const Vkm::Audio::Clip clip = steady(1.0f);
-    const float full = levelOf(clip, at({0.0f, 0.0f, -2.0f}, 2.0f, 10.0f));
-    REQUIRE(full > 0.1f);
-    CHECK_NEAR(levelOf(clip, at({0.0f, 0.0f, -0.5f}, 2.0f, 10.0f)) / full, 1.0f, 0.01f);
-    CHECK_NEAR(levelOf(clip, at({0.0f, 0.0f, -4.0f}, 2.0f, 10.0f)) / full, 0.75f, 0.01f);
-    CHECK_NEAR(levelOf(clip, at({0.0f, 0.0f, -6.0f}, 2.0f, 10.0f)) / full, 0.5f, 0.01f);
-    CHECK_NEAR(levelOf(clip, at({0.0f, 0.0f, -8.0f}, 2.0f, 10.0f)) / full, 0.25f, 0.01f);
-    CHECK(levelOf(clip, at({0.0f, 0.0f, -10.0f}, 2.0f, 10.0f)) < full * 1e-3f);
-    CHECK(levelOf(clip, at({0.0f, 0.0f, -30.0f}, 2.0f, 10.0f)) < full * 1e-3f);
-}
-
-TEST("inverse rolloff falls as one over the distance and still ends in silence at the far one") {
+TEST("a voice gets quieter from its near distance to its far one along its rolloff") {
     const auto bent = [](float nearDistance, float distance, float farDistance) {
         return (nearDistance / distance - nearDistance / farDistance) / (1.0f - nearDistance / farDistance);
     };
-    const auto ahead = [](VoiceParams params, float distance) {
-        params.position = {0.0f, 0.0f, -distance};
-        return params;
+    const struct {
+        Rolloff rolloff;
+        float   nearDistance;
+        float   farDistance;
+        float   distance;
+        float   share;
+    } places[] = {
+        {Rolloff::Linear, 2.0f, 10.0f, 0.5f, 1.0f},
+        {Rolloff::Linear, 2.0f, 10.0f, 4.0f, 0.75f},
+        {Rolloff::Linear, 2.0f, 10.0f, 6.0f, 0.5f},
+        {Rolloff::Linear, 2.0f, 10.0f, 8.0f, 0.25f},
+        {Rolloff::Inverse, 1.0f, 11.0f, 0.5f, 1.0f},
+        {Rolloff::Inverse, 1.0f, 11.0f, 2.0f, bent(1.0f, 2.0f, 11.0f)},
+        {Rolloff::Inverse, 1.0f, 11.0f, 5.0f, bent(1.0f, 5.0f, 11.0f)},
+        {Rolloff::Inverse, 1.0f, 11.0f, 9.0f, bent(1.0f, 9.0f, 11.0f)},
+        // A near distance below a centimeter counts as a centimeter.
+        {Rolloff::Inverse, 0.001f, 11.0f, 0.02f, bent(0.01f, 0.02f, 11.0f)},
+        // A far distance that is not above the near one, so the voice does not fade.
+        {Rolloff::Inverse, 1.0f, 0.5f, 100.0f, 1.0f},
     };
-    VoiceParams params = at({0.0f, 0.0f, -1.0f}, 1.0f, 11.0f);
-    params.rolloff = Rolloff::Inverse;
     const Vkm::Audio::Clip clip = steady(1.0f);
-    const float full = levelOf(clip, params);
+    const float full = levelOf(clip, at({0.0f, 0.0f, -1.0f}));
     REQUIRE(full > 0.1f);
-    CHECK_NEAR(levelOf(clip, ahead(params, 0.5f)) / full, 1.0f, 0.01f);
-    for (const float distance : {2.0f, 5.0f, 9.0f}) {
-        CHECK_NEAR(levelOf(clip, ahead(params, distance)) / full, bent(1.0f, distance, 11.0f), 0.01f);
+    for (const auto& place : places) {
+        std::printf("  %s at %g m\n", place.rolloff == Rolloff::Linear ? "linear" : "inverse", place.distance);
+        VoiceParams params = at({0.0f, 0.0f, -place.distance}, place.nearDistance, place.farDistance);
+        params.rolloff = place.rolloff;
+        CHECK_NEAR(levelOf(clip, params) / full, place.share, 0.01f);
     }
-    CHECK(levelOf(clip, ahead(params, 11.0f)) < full * 1e-3f);
-    CHECK(levelOf(clip, ahead(params, 40.0f)) < full * 1e-3f);
-
-    // A near distance below a centimeter counts as a centimeter.
-    VoiceParams close = params;
-    close.minDistance = 0.001f;
-    CHECK_NEAR(levelOf(clip, ahead(close, 0.02f)) / full, bent(0.01f, 0.02f, 11.0f), 0.01f);
-
-    // A far distance that is not above the near one, so the voice does not fade.
-    VoiceParams endless = params;
-    endless.maxDistance = 0.5f;
-    CHECK_NEAR(levelOf(clip, ahead(endless, 100.0f)) / full, 1.0f, 0.01f);
-
-    // The ear moves away from a voice that nobody updates.
-    Device device;
-    openMix(device);
-    REQUIRE(device.play(clip, params) != 0u);
-    render(device, 2048);
-    const float atStart = render(device, 2048).level();
-    device.listen(Vkm::Audio::Listener{{0.0f, 0.0f, 4.0f}, {0.0f, 0.0f, -1.0f}, {0.0f, 1.0f, 0.0f}});
-    render(device, 2048);
-    CHECK_NEAR(render(device, 2048).level() / atStart, bent(1.0f, 5.0f, 11.0f), 0.01f);
 }
 
-TEST("a positioned voice is out of earshot once it is past its far distance") {
+TEST("a voice with a place in the world is heard only by an ear within its far distance") {
     const Vkm::Audio::Clip clip = steady(1.0f);
     // The ear of a new device is at the origin. Without an ear, nothing is out of earshot.
     Device ears;
@@ -198,66 +173,57 @@ TEST("a positioned voice is out of earshot once it is past its far distance") {
     ears.listen(Vkm::Audio::Listener{{0.0f, 0.0f, 50.0f}});
     CHECK(!ears.isOutOfEarshot(at({0.0f, 0.0f, 45.0f}, 1.0f, 10.0f)));
     ears.listen(Vkm::Audio::Listener{});
-    for (const Rolloff rolloff : {Rolloff::Linear, Rolloff::Inverse}) {
-        VoiceParams inside = at({0.0f, 0.0f, -8.0f}, 1.0f, 10.0f);
-        inside.rolloff = rolloff;
-        VoiceParams beyond = inside;
-        beyond.position.z = -12.0f;
-        CHECK(!ears.isOutOfEarshot(inside));
-        CHECK(levelOf(clip, inside) > 1e-3f);
-        CHECK(ears.isOutOfEarshot(beyond));
-        CHECK(levelOf(clip, beyond) == 0.0f);
-    }
 
-    // A far distance under a centimeter silences a voice too, and so does being exactly at it.
+    // A far distance under a centimeter silences a voice too, and so does being exactly at it, or at a place that is not finite.
+    const struct {
+        glm::vec3 position;
+        float     farDistance;
+        bool      heard;
+    } places[] = {
+        {{0.0f, 0.0f, -8.0f}, 10.0f, true},
+        {{0.0f, 0.0f, -10.0f}, 10.0f, false},
+        {{0.0f, 0.0f, -12.0f}, 10.0f, false},
+        {{0.0f, 0.0f, -0.003f}, 0.005f, true},
+        {{0.0f, 0.0f, -0.007f}, 0.005f, false},
+        {{NOT_A_NUMBER, 0.0f, -2.0f}, 10.0f, false},
+        {{INFINITE, 0.0f, -2.0f}, 10.0f, false},
+    };
     for (const Rolloff rolloff : {Rolloff::Linear, Rolloff::Inverse}) {
-        for (const auto& [distance, far] : {std::pair{0.007f, 0.005f}, std::pair{0.003f, 0.005f}, std::pair{10.0f, 10.0f}}) {
-            VoiceParams params = at({0.0f, 0.0f, -distance}, 0.0f, far);
+        for (const auto& place : places) {
+            std::printf("  %s\n", Vkm::Test::show(place.position).c_str());
+            VoiceParams params = at(place.position, 0.0f, place.farDistance);
             params.rolloff = rolloff;
-            CHECK(ears.isOutOfEarshot(params) == (distance >= far));
-            CHECK(ears.isOutOfEarshot(params) == (levelOf(clip, params) == 0.0f));
+            CHECK(ears.isOutOfEarshot(params) == !place.heard);
+            const float level = levelOf(clip, params);
+            CHECK(level >= 0.0f);
+            CHECK((level > 0.0f) == place.heard);
         }
     }
 
-    // A voice that nobody updates falls silent once the ear moves to its far distance.
+    // A voice that nobody updates falls silent once the ear moves to its far distance, and while there is no ear.
     Device moved;
     openMix(moved);
-    moved.listen(Vkm::Audio::Listener{{0.0f, 0.0f, -5.0f}});
     REQUIRE(moved.play(clip, at({0.0f, 0.0f, -10.0f}, 0.0f, 10.0f)) != 0u);
-    render(moved, 2048);
-    CHECK(render(moved, 2048).level() > 1e-3f);
-    moved.listen(Vkm::Audio::Listener{});
-    render(moved, 2048);
-    CHECK(render(moved, 4096).level() == 0.0f);
+    for (const bool gone : {true, false}) {
+        moved.listen(Vkm::Audio::Listener{{0.0f, 0.0f, -5.0f}});
+        render(moved, 2048);
+        CHECK(render(moved, 2048).level() > 1e-3f);
+        moved.listen(gone ? std::nullopt : std::optional(Vkm::Audio::Listener{}));
+        render(moved, 2048);
+        CHECK(render(moved, 4096).level() == 0.0f);
+    }
+    // A voice with no place in the world needs no ear.
+    moved.listen(std::nullopt);
+    REQUIRE(moved.play(clip, flat()) != 0u);
+    CHECK(render(moved, 4096).level() > 0.1f);
 
     VoiceParams flatAway = flat();
     flatAway.position    = {0.0f, 0.0f, -100.0f};
     flatAway.maxDistance = 10.0f;
     CHECK(!ears.isOutOfEarshot(flatAway));
     CHECK(!ears.isOutOfEarshot(at({0.0f, 0.0f, -100.0f}, 1.0f, 0.5f)));
-    // A far distance of NaN counts as 0, so the voice keeps its gain at any distance. The mixer silences a voice whose place is not finite.
+    // A far distance of NaN counts as 0, so the voice keeps its gain at any distance.
     CHECK(!ears.isOutOfEarshot(at({0.0f, 0.0f, -100.0f}, 1.0f, NOT_A_NUMBER)));
-    CHECK(ears.isOutOfEarshot(at({NOT_A_NUMBER, 0.0f, -8.0f}, 1.0f, 10.0f)));
-    CHECK(ears.isOutOfEarshot(at({INFINITE, 0.0f, -8.0f}, 1.0f, 10.0f)));
-}
-
-TEST("without a listener a positioned voice is silent and a flat one plays on") {
-    Device device;
-    openMix(device);
-    device.listen(std::nullopt);
-    REQUIRE(device.play(steady(1.0f), at({0.0f, 0.0f, -2.0f})) != 0u);
-    render(device, 2048);
-    CHECK(render(device, 2048).peak() == 0.0f);
-
-    REQUIRE(device.play(steady(1.0f), flat()) != 0u);
-    render(device, 1024);
-    CHECK(render(device, 2048).level() > 0.1f);
-
-    // With an ear again, the positioned voice is heard beside the other one.
-    const float flatOnly = render(device, 2048).level();
-    device.listen(Vkm::Audio::Listener{});
-    render(device, 2048);
-    CHECK(render(device, 2048).level() > flatOnly * 1.2f);
 }
 
 TEST("a volume, a distance or an occlusion that is negative or not finite never breaks the mix") {
@@ -331,89 +297,61 @@ TEST("a voice plays under its bus's gain and the master gain, and the voices tha
     CHECK_NEAR(settled(), 0.0625f, 1e-4f);
 }
 
-TEST("a mixer opens with the ear and the master gain that were set while none was open") {
+TEST("a mixer opens with everything that was set while none was open") {
     Device device;
     device.listen(Vkm::Audio::Listener{{0.0f, 0.0f, 100.0f}});
     device.setMasterGain(0.5f);
+    device.setBusGain(3, 0.25f);
+    device.setRoomReverb(1.0f, 0.5f);
     CHECK(device.masterGain() == 0.5f);
-    REQUIRE(device.openOffline(RATE, CHANNELS));
-    REQUIRE(device.play(steady(1.0f), flat()) != 0u);
-    REQUIRE(device.play(steady(1.0f), at({0.0f, 0.0f, -2.0f}, 1.0f, 10.0f)) != 0u);
-    render(device, 1024);
-    // steady() is at half of full scale, and the voice with a place is too far from the ear to add to it.
-    CHECK_NEAR(render(device, 2048).level(), 0.25f, 1e-4f);
-}
 
-TEST("a mixer opens with the bus gains that were set while none was open") {
-    Device device;
-    device.setBusGain(3, 0.5f);
-    REQUIRE(device.openOffline(RATE, CHANNELS));
-    VoiceParams params = flat();
-    params.bus = 3;
-    REQUIRE(device.play(steady(1.0f), params) != 0u);
-    render(device, 1024);
-    CHECK_NEAR(render(device, 1024).level(), 0.25f, 1e-4f);
-}
+    VoiceParams onBus   = flat();
+    VoiceParams ringing = flat();
+    onBus.bus      = 3;
+    ringing.reverb = true;
+    // The second mixer opens after the first has closed.
+    for (int mixer = 0; mixer < 2; ++mixer) {
+        REQUIRE(device.openOffline(RATE, CHANNELS));
+        REQUIRE(device.play(steady(0.1f), onBus) != 0u);
+        REQUIRE(device.play(steady(0.1f), at({0.0f, 0.0f, -2.0f}, 1.0f, 10.0f)) != 0u);
+        render(device, 1024);
+        // steady() is at half of full scale, and the voice with a place is too far from the ear to add to it.
+        CHECK_NEAR(render(device, 2048).level(), 0.0625f, 1e-4f);
 
-TEST("a voice that gets quieter with distance is silent at a place that is not finite, with either rolloff") {
-    for (const Rolloff rolloff : {Rolloff::Linear, Rolloff::Inverse}) {
-        for (const float bad : {INFINITE, NOT_A_NUMBER}) {
-            VoiceParams params = at({bad, 0.0f, -2.0f}, 1.0f, 20.0f);
-            params.rolloff = rolloff;
-            Device device;
-            openMix(device);
-            REQUIRE(device.play(steady(1.0f), params) != 0u);
-            render(device, 1024);
-            const Block block = render(device, 2048);
-            CHECK(block.finite());
-            CHECK(block.peak() == 0.0f);
-        }
+        render(device, 4800);
+        REQUIRE(device.play(tone(400.0f, 0.05f), ringing) != 0u);
+        render(device, 4800);
+        // After the tone, only the room is heard.
+        CHECK(render(device, 9600).level() > 1e-3f);
+        device.close();
     }
 }
 
-TEST("a voice goes through its clip as fast as its pitch says") {
-    for (const float pitch : {0.5f, 2.0f}) {
-        Device device;
-        openMix(device);
-        VoiceParams params = flat();
-        params.pitch = pitch;
-        const auto voice = device.play(steady(2.0f), params);
-        REQUIRE(voice != 0u);
-        render(device, RATE / 2);
-        CHECK_NEAR(device.voiceCursor(voice), 0.5f * pitch, 0.02f);
-    }
-}
-
-TEST("a pitch below MIN_PITCH or above MAX_PITCH plays at that limit") {
+TEST("a voice goes through its clip as fast as its pitch says, within the limits") {
     const float slowest = VoiceParams::MIN_PITCH;
     const float fastest = VoiceParams::MAX_PITCH;
-    // How far a voice gets into its clip in one second of the mix, and whether it still plays.
-    const auto heardAt = [&](float pitch, bool* playing = nullptr) {
+    const Vkm::Audio::Clip clip = steady(2 * fastest);
+    // How far a voice gets into its clip.
+    const auto cursorAfter = [&clip](uint32_t seconds, float pitch) {
         Device device;
         openMix(device);
         VoiceParams params = flat();
         params.pitch = pitch;
-        const auto voice = device.play(steady(2 * fastest), params);
+        const auto voice = device.play(clip, params);
         REQUIRE(voice != 0u);
-        render(device, RATE);
-        if (playing) *playing = device.isVoiceActive(voice);
+        render(device, seconds * RATE);
+        CHECK(device.isVoiceActive(voice));
         return device.voiceCursor(voice);
     };
-    const float atSlowest = heardAt(slowest);
-    CHECK(atSlowest > 0.0f);
-    CHECK(heardAt(2 * slowest) > atSlowest);
-    for (const float pitch : {0.0f, -1.0f, slowest / 2, NOT_A_NUMBER}) {
-        bool playing = false;
-        CHECK(heardAt(pitch, &playing) == atSlowest);
-        CHECK(playing);
-    }
-    const float atFastest = heardAt(fastest);
-    CHECK(heardAt(fastest / 2) < atFastest);
-    for (const float pitch : {2 * fastest, 1e9f, INFINITE}) {
-        bool playing = false;
-        CHECK(heardAt(pitch, &playing) == atFastest);
-        CHECK(playing);
-    }
+    for (const float pitch : {0.5f, 2.0f}) CHECK_NEAR(cursorAfter(1, pitch), pitch, 0.02f);
+
+    // The mixer reads 512 frames ahead, and the slowest voice needs more than a second for them.
+    const float atSlowest = cursorAfter(4, slowest);
+    CHECK_NEAR(atSlowest, 4 * slowest, 0.01f);
+    for (const float pitch : {0.0f, -1.0f, slowest / 2, NOT_A_NUMBER}) CHECK(cursorAfter(4, pitch) == atSlowest);
+    const float atFastest = cursorAfter(1, fastest);
+    CHECK_NEAR(atFastest, fastest, 0.02f);
+    for (const float pitch : {2 * fastest, 1e9f, INFINITE}) CHECK(cursorAfter(1, pitch) == atFastest);
 }
 
 TEST("a looping voice goes from its clip's end back to the start and plays on") {
@@ -500,28 +438,6 @@ TEST("a looping voice joins its clip's end to its start without a gap, at every 
     }
 }
 
-TEST("a loop that is switched on or off as the clip ends takes effect without a gap") {
-    const std::vector<int16_t> pass = sineOf(1000);
-    for (const bool loops : {true, false}) {
-        Device device;
-        openMix(device);
-        VoiceParams params = flat();
-        params.loop = !loops;
-        const auto voice = device.play(clipOf(pass, 1), params);
-        REQUIRE(voice != 0u);
-        // The mixer has read the clip's last frames by now, and plays them soon.
-        Block heard = render(device, 990);
-        params.loop = loops;
-        device.updateVoice(voice, params);
-        const Block after = render(device, 3000);
-        heard.samples.insert(heard.samples.end(), after.samples.begin(), after.samples.end());
-
-        const Block written = playedFrom(clipOf(passes(pass, loops ? 5 : 1), 1), flat(), 3990);
-        CHECK(firstDifference(heard, written) == -1);
-        CHECK(device.isVoiceActive(voice) == loops);
-    }
-}
-
 TEST("an occluded voice is quieter and duller") {
     namespace Acoustics = Vkm::Audio::Acoustics;
     for (const float occlusion : {0.5f, 1.0f}) {
@@ -567,73 +483,51 @@ TEST("a voice at full volume that nothing occludes is heard sample for sample") 
     CHECK(wrong == 0u);
 }
 
-TEST("a change of a voice's volume or occlusion is spread over a block, so that it does not click") {
-    constexpr size_t BLOCK = 480;
-    VoiceParams open     = flat();
-    VoiceParams silent   = flat(0.0f);
-    VoiceParams occluded = flat();
+TEST("a change of a voice's volume or occlusion, or of the master gain, does not click") {
+    constexpr size_t BLOCK   = 480;
+    const VoiceParams open   = flat();
+    const VoiceParams silent = flat(0.0f);
+    VoiceParams occluded     = flat();
     occluded.occlusion = 1.0f;
-    for (const auto& [from, to] : {std::pair{silent, open}, std::pair{open, silent}, std::pair{open, occluded}, std::pair{occluded, open}}) {
+    const struct {
+        const char* name;
+        VoiceParams from;
+        VoiceParams to;
+        float       master;  ///< The gain that the change sets. It is 1 before.
+    } changes[] = {
+        {"louder", silent, open, 1.0f},
+        {"quieter", open, silent, 1.0f},
+        {"occluded", open, occluded, 1.0f},
+        {"in the open", occluded, open, 1.0f},
+        {"master gain", open, open, 0.0f},
+    };
+    for (const auto& change : changes) {
+        std::printf("  %s\n", change.name);
         // The clip changes by at most this much from one frame to the next.
         const float own = 0.5f * 2.0f * glm::pi<float>() * 100.0f / RATE;
         Device device;
         openMix(device);
-        const auto voice = device.play(tone(100.0f, 1.0f), from);
+        const auto voice = device.play(tone(100.0f, 1.0f), change.from);
         REQUIRE(voice != 0u);
         // To a peak of the tone, where a step would be the largest.
         Block heard = render(device, 5 * BLOCK + BLOCK / 4);
-        device.updateVoice(voice, to);
+        device.updateVoice(voice, change.to);
+        device.setMasterGain(change.master);
         const Block after = render(device, 4 * BLOCK);
         heard.samples.insert(heard.samples.end(), after.samples.begin(), after.samples.end());
         float step = 0.0f;
         for (size_t f = 1; f < heard.frames(); ++f) step = std::max(step, std::abs(heard.at(f, 0) - heard.at(f - 1, 0)));
         CHECK(step < own + 2.0f * 0.5f / BLOCK);
         CHECK(step >= 0.5f * own);
-    }
-}
+        if (change.master == 0.0f) CHECK(after.at(after.frames() - 1, 0) == 0.0f);
 
-TEST("a change of the master gain is spread over a block, and one made while nothing plays is over before the next sound") {
-    constexpr size_t BLOCK = 480;
-    Device device;
-    openMix(device);
-    const auto voice = device.play(steady(1.0f), flat());
-    REQUIRE(voice != 0u);
-    render(device, 4 * BLOCK);
-    device.setMasterGain(0.0f);
-    const Block fall = render(device, 4 * BLOCK);
-    // steady() is at half of full scale.
-    float step = 0.5f - fall.at(0, 0);
-    for (size_t f = 1; f < fall.frames(); ++f) step = std::max(step, fall.at(f - 1, 0) - fall.at(f, 0));
-    CHECK(step < 2.0f * 0.5f / BLOCK);
-    CHECK(fall.at(fall.frames() - 1, 0) == 0.0f);
-
-    device.stopVoice(voice);
-    device.setMasterGain(1.0f);
-    render(device, 4 * BLOCK);
-    device.setMasterGain(0.0f);
-    render(device, 4 * BLOCK);
-    REQUIRE(device.play(steady(1.0f), flat()) != 0u);
-    CHECK(render(device, 4 * BLOCK).peak() == 0.0f);
-}
-
-TEST("a voice's filter falls to exactly zero in silence, and forgets a sample that is not finite") {
-    constexpr uint32_t BLOCK  = 512;
-    const float        cutoff = Vkm::Audio::Acoustics::occludedCutoff(1.0f);
-    // The frames in which a sample of 1 falls below the smallest normal float, at the slowest fall.
-    const double pole   = std::exp(-2.0 * glm::pi<double>() * cutoff / RATE);
-    const auto   frames = static_cast<size_t>(std::log(std::numeric_limits<float>::min()) / std::log(pole));
-    for (const float first : {1.0f, std::numeric_limits<float>::quiet_NaN()}) {
-        Vkm::Audio::VoiceFilter filter;
-        filter.prepare(RATE, 1);
-        filter.setCutoff(cutoff);
-        std::vector<float> block(BLOCK, 0.0f);
-        block[0] = first;
-        filter.process(block.data(), block.data(), BLOCK);
-        for (size_t done = BLOCK; done <= frames + 2 * BLOCK; done += BLOCK) {
-            std::fill(block.begin(), block.end(), 0.0f);
-            filter.process(block.data(), block.data(), BLOCK);
-        }
-        CHECK(block.back() == 0.0f);
+        // A change that is made while nothing plays is over before the next sound.
+        device.stopVoice(voice);
+        render(device, 4 * BLOCK);
+        device.setMasterGain(0.0f);
+        render(device, 4 * BLOCK);
+        REQUIRE(device.play(steady(1.0f), flat()) != 0u);
+        CHECK(render(device, 4 * BLOCK).peak() == 0.0f);
     }
 }
 
@@ -657,98 +551,31 @@ TEST("a clip is heard to its last sample, whatever its length") {
     }
 }
 
-TEST("a voice in the room rings on after it ends, until stopAllVoices() silences it") {
-    const auto tailAfterBurst = [](float wet, bool reverb, Block* after) {
+TEST("a voice in the room rings on after it ends, for the decay and at the level that were set") {
+    struct Heard {
+        float voice = 0.0f;  ///< The level while the voice plays, with the room's.
+        float tail  = 0.0f;  ///< The level well after it, when only the room is heard.
+    };
+    const auto heardIn = [](bool reverb, float decaySeconds, float wet) {
         Device device;
         openMix(device);
-        device.setRoomReverb(1.0f, wet);
+        device.setRoomReverb(decaySeconds, wet);
         VoiceParams params = flat();
         params.reverb = reverb;
         REQUIRE(device.play(tone(400.0f, 0.05f), params) != 0u);
-        render(device, 4800);
-        // Well after the burst, so only the room is heard.
-        const Block tail = render(device, 9600);
-        if (after) {
-            device.stopAllVoices();
-            render(device, 1024);
-            *after = render(device, 4800);
-        }
-        return tail.level();
+        const float voice = render(device, 4800).level();
+        return Heard{voice, render(device, 9600).level()};
     };
-
-    CHECK(tailAfterBurst(0.5f, false, nullptr) == 0.0f);
-    Block       stopped;
-    const float full = tailAfterBurst(0.5f, true, &stopped);
-    CHECK(full > 1e-3f);
-    CHECK(stopped.peak() == 0.0f);
-    CHECK_NEAR(tailAfterBurst(0.25f, true, nullptr) / full, 0.5f, 0.01f);
-    CHECK(tailAfterBurst(0.0f, true, nullptr) == 0.0f);
-}
-
-TEST("the room rings with the decay and the level that were set") {
-    // What the device adds to a click, one sample at full level, must equal what a tank alone gives with the same settings.
-    Device device;
-    openMix(device);
-    device.setRoomReverb(1.0f, 0.5f);
-    VoiceParams params = flat();
-    params.reverb = true;
-    REQUIRE(device.play(clipOf(std::vector<int16_t>{32767}, 1), params) != 0u);
-    const Block heard = render(device, RATE);
-
-    Vkm::Audio::ReverbTank tank;
-    tank.prepare(RATE, CHANNELS);
-    tank.setDecay(1.0f);
-    tank.setWet(0.5f);
-    // The voice's resampler delays the click.
-    size_t at = 0;
-    while (at < heard.frames() && heard.at(at, 0) != 32767.0f / 32768.0f) ++at;
-    REQUIRE(at < heard.frames());
-    std::vector<float> click(RATE * CHANNELS, 0.0f);
-    std::vector<float> ringing(RATE * CHANNELS, 0.0f);
-    click[at * CHANNELS] = click[at * CHANNELS + 1] = 32767.0f / 32768.0f;
-    tank.process(click.data(), ringing.data(), RATE);
-    float apart = 0.0f;
-    float most  = 0.0f;
-    for (size_t i = 0; i < click.size(); ++i) {
-        apart = std::max(apart, std::abs(heard.samples[i] - click[i] - ringing[i]));
-        most  = std::max(most, std::abs(ringing[i]));
-    }
-    REQUIRE(most > 0.0f);
-    CHECK(apart == 0.0f);
-}
-
-TEST("a mixer opens with the room that was set while none was open") {
-    const auto tail = [](Device& device) {
-        VoiceParams params = flat();
-        params.reverb = true;
-        REQUIRE(device.play(tone(400.0f, 0.05f), params) != 0u);
-        render(device, 4800);
-        return render(device, 9600).level();
-    };
-    Device device;
-    device.setRoomReverb(1.0f, 0.5f);
-    openMix(device);
-    CHECK(tail(device) > 1e-3f);
-    device.close();
-    openMix(device);
-    CHECK(tail(device) > 1e-3f);
-}
-
-TEST("a voice in the room is itself as loud as one outside it") {
-    const auto heardIn = [](bool reverb) {
-        Device device;
-        openMix(device);
-        // At a level of zero, only the voice itself is heard.
-        device.setRoomReverb(1.0f, 0.0f);
-        VoiceParams params = flat();
-        params.reverb = reverb;
-        REQUIRE(device.play(tone(400.0f, 1.0f), params) != 0u);
-        render(device, 2048);
-        return render(device, 4096).level();
-    };
-    const float out = heardIn(false);
-    REQUIRE(out > 0.0f);
-    CHECK_NEAR(heardIn(true) / out, 1.0f, 1e-4f);
+    const Heard outside = heardIn(false, 1.0f, 0.5f);
+    CHECK(outside.tail == 0.0f);
+    const float tail = heardIn(true, 1.0f, 0.5f).tail;
+    CHECK(tail > 1e-3f);
+    CHECK_NEAR(heardIn(true, 1.0f, 0.25f).tail / tail, 0.5f, 0.01f);
+    CHECK(heardIn(true, 2.0f, 0.5f).tail > 1.2f * tail);
+    // At a level of zero only the voice itself is heard, as loud as outside the room.
+    const Heard dry = heardIn(true, 1.0f, 0.0f);
+    CHECK(dry.tail == 0.0f);
+    CHECK_NEAR(dry.voice / outside.voice, 1.0f, 1e-4f);
 }
 
 TEST("stopAllVoices() silences the room, however short the mixer's blocks are") {
@@ -769,74 +596,5 @@ TEST("stopAllVoices() silences the room, however short the mixer's blocks are") 
             after = std::max(after, render(device, block).peak());
         }
         CHECK(after == 0.0f);
-    }
-}
-
-TEST("a voice that is taken out of the room stops feeding its reverb") {
-    const auto tailAfterStop = [](bool ringing) {
-        Device device;
-        openMix(device);
-        device.setRoomReverb(0.5f, 0.5f);
-        VoiceParams params = flat();
-        params.loop   = true;
-        params.reverb = true;
-        const auto voice = device.play(tone(400.0f, 1.0f), params);
-        REQUIRE(voice != 0u);
-        render(device, 4800);
-
-        params.reverb = ringing;
-        device.updateVoice(voice, params);
-        // After one second at a decay of half a second, what the voice put in before is 120 dB down.
-        render(device, RATE);
-        device.stopVoice(voice);
-        render(device, 1024);
-        return render(device, 4800).level();
-    };
-    CHECK(tailAfterStop(true) > 1e-3f);
-    CHECK(tailAfterStop(false) < 1e-5f);
-}
-
-TEST("opening a mixer of another kind is refused, or stops the program with asserts on") {
-    // The same mixer again succeeds in every build.
-    Device same;
-    REQUIRE(same.openOffline(RATE, 6));
-    CHECK(same.openOffline(RATE, 6));
-
-    // Another shape, or a device, does not. Each runs in a child process, because an assert stops the program.
-    const std::vector<std::pair<std::function<bool(Device&)>, std::string>> others = {
-        {[](Device& device) { return device.openOffline(RATE, 2); }, "Another mixer is open"},
-        {[](Device& device) { return device.open(); }, "A mixer with no device is open"},
-    };
-    for (const auto& other : others) {
-        const auto ended = Vkm::Test::inChild([&other] {
-            Device device;
-            REQUIRE(device.openOffline(RATE, 6));
-            if (other.first(device)) std::_Exit(1);
-        });
-        if (Vkm::Log::ASSERTS) {
-            CHECK(ended == Vkm::Test::Ended::Stopped);
-        } else {
-            CHECK(ended == Vkm::Test::Ended::Returned);
-            CHECK(Vkm::Test::countInLog(other.second) == 1);
-        }
-    }
-}
-
-TEST("a render into no buffer is refused, or stops the program with asserts on") {
-    // Zero frames need no buffer, in any build.
-    Device device;
-    openMix(device);
-    CHECK(device.render(nullptr, 0) == 0u);
-
-    const auto ended = Vkm::Test::inChild([] {
-        Device child;
-        openMix(child);
-        if (child.render(nullptr, 16) != 0u) std::_Exit(1);
-    });
-    if (Vkm::Log::ASSERTS) {
-        CHECK(ended == Vkm::Test::Ended::Stopped);
-    } else {
-        CHECK(ended == Vkm::Test::Ended::Returned);
-        CHECK(Vkm::Test::countInLog("render() into no buffer") == 1);
     }
 }

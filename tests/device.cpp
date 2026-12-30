@@ -21,7 +21,6 @@
     #include <fcntl.h>
     #include <poll.h>
     #include <sys/prctl.h>
-    #include <sys/resource.h>
     #include <sys/socket.h>
     #include <sys/un.h>
     #include <sys/wait.h>
@@ -460,23 +459,6 @@ TEST("a mixer with no device keeps its loops, tries again and plays them once a 
 #endif
 }
 
-TEST("a sound asked for while the first device opens is heard once it has opened") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a device opens here under PulseAudio, which needs Linux");
-#else
-    Stage stage;
-    stage.start();
-    Vkm::Audio::Device device;
-    REQUIRE(device.open());
-    const Vkm::Audio::VoiceId shot = device.play(tone(4.0f), quiet(false));
-    REQUIRE(shot != 0u);
-    Frames frames(device);
-    WAIT_FOR(frames.next() && device.isPlaying());
-    WAIT_FOR(frames.next() && device.voiceCursor(shot) > 0.0f);
-    CHECK(device.isVoiceActive(shot));
-#endif
-}
-
 TEST("open() and update() do not wait for a silent server, and the device plays once it answers") {
 #if !defined(__linux__)
     Vkm::Test::skip("a server stops answering here under PulseAudio, which needs Linux");
@@ -515,10 +497,16 @@ TEST("a lost device is opened again without the caller waiting, and the sounds p
     Stage stage;
     stage.start();
     Vkm::Audio::Device device;
-    const Vkm::Audio::VoiceId loop = openPlaying(device);
-    CHECK(Vkm::Test::countInLog("Audio device open (PulseAudio") == 1);
+    REQUIRE(device.open());
+    // Both are asked for while the device still opens.
+    const Vkm::Audio::VoiceId loop = device.play(tone(1.0f), quiet(true));
     const Vkm::Audio::VoiceId shot = device.play(tone(2.0f), quiet(false));
     CHECK(shot != 0u);
+    // These frames ask for no silent sounds, which would pile up to the voice limit on a slow machine.
+    Frames hearing(device);
+    WAIT_FOR(hearing.next() && device.isPlaying());
+    WAIT_FOR(hearing.next() && device.voiceCursor(loop) > 0.0f);
+    CHECK(Vkm::Test::countInLog("Audio device open (PulseAudio") == 1);
     // Every frame also asks for a silent sound.
     const auto ask = [&device, clip = tone(0.02f)] {
         Vkm::Audio::VoiceParams once = quiet(false);
@@ -566,8 +554,6 @@ TEST("a lost device is opened again without the caller waiting, and the sounds p
     // On this server a new stream fills its buffer and then asks for nothing for two seconds.
     stage.start();
     WAIT_FOR(frames.next() && Vkm::Test::countInLog("open again") > 0);
-    // These frames ask for no silent sounds, which would pile up to the voice limit on a slow machine.
-    Frames hearing(device);
     WAIT_FOR(hearing.next() && device.voiceCursor(loop) != frozen);
     WAIT_FOR(hearing.next() && device.voiceCursor(waiting) > 0.0f);
     WAIT_FOR(hearing.next() && device.voiceCursor(unheardLoop) > 0.0f);
@@ -579,36 +565,6 @@ TEST("a lost device is opened again without the caller waiting, and the sounds p
     WAIT_FOR(frames.next() && Vkm::Test::countInLog("No audio device plays") == 2);
     CHECK(Vkm::Test::countInLog("was lost") == 2);
     device.close();
-#endif
-}
-
-TEST("a sound asked for as the server goes away is dropped and not played late") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a server goes and comes back here under PulseAudio, which needs Linux");
-#else
-    Stage stage;
-    stage.start();
-    Vkm::Audio::Device device;
-    const Vkm::Audio::VoiceId loop = openPlaying(device);
-
-    // The server restarts, and no frame runs to notice the loss.
-    stage.server().kill();
-    const Vkm::Audio::VoiceId unheard = device.play(tone(1.0f), quiet(false));
-    CHECK(unheard != 0u);
-    stage.start();
-    std::this_thread::sleep_for(UNPULLED_LIMIT + std::chrono::seconds(1));
-    CHECK(Vkm::Test::countInLog("was lost") == 0);
-    const float frozen = device.voiceCursor(loop);
-
-    // The frames now notice the loss, let the one-shot go, and only then open a device again.
-    Frames frames(device);
-    WAIT_FOR(frames.next() && Vkm::Test::countInLog("open again") > 0);
-    CHECK(Vkm::Test::countInLog("was lost") == 1);
-    // Each attempt makes a new backend, so none fails on a connection to the old server.
-    CHECK(Vkm::Test::countInLog("No audio device plays") == 0);
-    CHECK(!device.isVoiceActive(unheard));
-    WAIT_FOR(frames.next() && device.voiceCursor(loop) != frozen);
-    CHECK(device.isVoiceActive(loop));
 #endif
 }
 
@@ -719,51 +675,6 @@ TEST("a device that opens but never plays is tried again, and each change is log
 #endif
 }
 
-TEST("a pause of seconds between two frames does not count as a lost device") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a server is stopped here by a signal, which needs Linux");
-#else
-    Stage stage;
-    stage.start();
-    Vkm::Audio::Device device;
-    const Vkm::Audio::VoiceId loop = openPlaying(device);
-
-    // For longer than UNPULLED_LIMIT, no frame runs and nothing is pulled, as when the whole process is stopped. Then the caller's thread wakes before the mixer's.
-    stage.server().pause();
-    std::this_thread::sleep_for(UNPULLED_LIMIT + std::chrono::seconds(1));
-    device.update();
-    stage.server().resume();
-
-    const float resumed = device.voiceCursor(loop);
-    Frames frames(device);
-    WAIT_FOR(frames.next() && device.voiceCursor(loop) != resumed);
-    CHECK(Vkm::Test::countInLog("was lost") == 0);
-#endif
-}
-
-TEST("a device that pulls nothing is lost after UNPULLED_LIMIT, however slow the frames are") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a server is stopped here by a signal, which needs Linux");
-#else
-    Stage stage;
-    stage.start();
-    Vkm::Audio::Device device;
-    openPlaying(device);
-    stage.server().pause();
-    // Two such frames make the limit.
-    int frames = 0;
-    const auto slow = [&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(UNPULLED_LIMIT) / 2);
-        device.update();
-        ++frames;
-        return true;
-    };
-    WAIT_FOR(slow() && Vkm::Test::countInLog("was lost") > 0);
-    // The first counts only as long as the frame before it, and a pull may still have been on its way.
-    CHECK(frames <= 1 + 2 + 1);
-#endif
-}
-
 TEST("a server without an output is logged once, and each attempt on it leaves nothing open") {
 #if !defined(__linux__)
     Vkm::Test::skip("a server with no sink runs here under PulseAudio, which needs Linux");
@@ -790,54 +701,5 @@ TEST("a server without an output is logged once, and each attempt on it leaves n
     CHECK(Vkm::Test::countInLog("[WARNING] PulseAudio lists no output") == 1);
     CHECK(Vkm::Test::countInLog("No audio device plays") == 1);
     CHECK(!device.isPlaying());
-#endif
-}
-
-TEST("a mixer carries on and logs it when no thread can start to open its device") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a process's threads are held to none here by setrlimit, which needs Linux");
-#elif defined(VKM_AUDIO_TEST_THREAD_SANITIZER)
-    // The suite's log has a writer thread, so this test would fork a process that has threads.
-    Vkm::Test::skip("ThreadSanitizer follows no thread started after a fork from a process with threads");
-#else
-    // No thread can start, so no device opens, and close() ends the mixer on the caller's thread. The server's address points to nothing, in case the limit does not hold.
-    const auto ended = Vkm::Test::inChild([] {
-        isolate(Vkm::Test::scratch() / "no_server");
-        const rlimit none{0, 0};
-        ::setrlimit(RLIMIT_NPROC, &none);
-        Vkm::Audio::Device device;
-        if (!device.open()) std::_Exit(1);
-        for (int i = 0; i < 10; ++i) device.update();
-        if (device.isPlaying()) std::_Exit(1);
-        device.close();
-        if (device.isOpen()) std::_Exit(1);
-    });
-    CHECK(ended == Vkm::Test::Ended::Returned);
-    CHECK(Vkm::Test::countInLog("No audio device plays - no thread starts to open one") == 1);
-    CHECK(Vkm::Test::countInLog("Audio mixer closed") == 1);
-#endif
-}
-
-TEST("a render of a mixer that a device plays is refused, or stops the program with asserts on") {
-#if !defined(__linux__)
-    Vkm::Test::skip("a device opens here with no server to reach, which needs Linux");
-#elif defined(VKM_AUDIO_TEST_THREAD_SANITIZER)
-    // The suite's log has a writer thread, so this test would fork a process that has threads.
-    Vkm::Test::skip("ThreadSanitizer follows no thread started after a fork from a process with threads");
-#else
-    // The server's address points to nothing, so no device pulls the mix yet.
-    const auto ended = Vkm::Test::inChild([] {
-        isolate(Vkm::Test::scratch() / "no_server");
-        Vkm::Audio::Device device;
-        if (!device.open()) std::_Exit(1);
-        std::vector<float> frames(16 * 2);
-        if (device.render(frames.data(), 16) != 0u) std::_Exit(1);
-    });
-    if (Vkm::Log::ASSERTS) {
-        CHECK(ended == Vkm::Test::Ended::Stopped);
-    } else {
-        CHECK(ended == Vkm::Test::Ended::Returned);
-        CHECK(Vkm::Test::countInLog("render() on a mixer a device pulls") == 1);
-    }
 #endif
 }

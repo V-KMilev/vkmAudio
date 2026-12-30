@@ -68,7 +68,9 @@ More: [the device](docs/how-it-works.md#the-device).
 
 ### Clips
 
-A `Clip` holds a sound's decoded samples with their rate and channel count. It is either valid or empty: only `Clip::make` fills one, and it refuses what no sound may have.
+A `Clip` holds a sound's decoded samples with their rate and channel count. It is either valid or empty: only `Clip::make` and `Clip::makeUnheard` fill one, and they refuse what no sound may have.
+
+A program that plays nothing, such as a game's server, need not hold the samples. `Clip::makeUnheard` makes a clip that tells a sound's length (`duration`) and holds none, and `Device::play` gives it no voice.
 
 `decodeFile` reads a wav, mp3 or flac file into a clip. It takes the most bytes the samples may need, because a small broken file can decode to gigabytes.
 

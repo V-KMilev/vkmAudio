@@ -2,6 +2,10 @@
 
 Notable changes to vkmAudio, newest first. Each release is tagged `vX.Y.Z`.
 
+## 1.1.0
+
+- **A clip that tells its length and holds no samples.** `Clip::makeUnheard` makes one, for a program that plays nothing but asks how long a sound is, such as a game's server. No device gives it a voice.
+
 ## 1.0.0
 
 The first release: a game's sounds in 3D. The library mixes them, makes them quieter with distance and dull behind a wall, and lets them ring in the room that the player is in. It knows nothing of a game's entities, assets or physics. `vkm_audio` is a static library that uses your project's `glm` and `vkm_log`. It comes with miniaudio, which its own headers never include. The [README](README.md) has a first program, and [how it works](docs/how-it-works.md) explains the reasons.

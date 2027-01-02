@@ -35,15 +35,6 @@
 #include "vkm_test/scratch.h"
 #include "mixing.h"
 
-// GCC and Clang each have their own way to say that ThreadSanitizer is built in.
-#if defined(__SANITIZE_THREAD__)
-    #define VKM_AUDIO_TEST_THREAD_SANITIZER
-#elif defined(__has_feature)
-    #if __has_feature(thread_sanitizer)
-        #define VKM_AUDIO_TEST_THREAD_SANITIZER
-    #endif
-#endif
-
 #if defined(__linux__)
 
 namespace {
